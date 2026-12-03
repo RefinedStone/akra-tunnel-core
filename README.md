@@ -19,10 +19,14 @@ field in the manifest to a local artifact path. `await service.getStatus()` retu
 when the manifest is absent, or `{ state: "invalid" }` otherwise. The check reads
 the configured files and does not start the runtime.
 
-Install the release from Git and commit the resolved lockfile:
+`akra-tunnel-core/protocol` selects the wire format for each request. Pass the method, request metadata and the host descriptor to `routeMcpRequest`. Send discovery results and errors directly. Forward legacy and modern calls to the host. Apply `completeMcpResult` only to the matching modern success response. The host owns request correlation, transport, advertised capabilities and tool registration.
+
+`akra-tunnel-core/activity` validates bounded activity summaries for audit writers and readers. `requestActivities` accepts at most eight input entries. It returns relative source paths and recognized Git, build or test labels. The host collects evidence and decides when it can attribute it to a request.
+
+Install from Git and commit the resolved lockfile:
 
 ```sh
-npm install "git+https://github.com/RefinedStone/akra-tunnel-core.git#v0.1.2"
+npm install "git+https://github.com/RefinedStone/akra-tunnel-core.git#<full-commit-sha>"
 ```
 
-For an immutable dependency specifier, replace `v0.1.2` with the full commit SHA resolved by the tag. For a portable tarball, run `npm pack --ignore-scripts` in a checkout of that commit and install the tarball by its repository-relative path.
+For a portable tarball, run `npm pack --ignore-scripts` in a checkout of that commit and install the tarball by its repository-relative path.
