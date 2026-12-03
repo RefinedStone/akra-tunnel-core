@@ -1,6 +1,9 @@
+export const TUNNEL_RUNTIME_SCHEMA_VERSION: 24;
+
 export interface TunnelRuntimeStatusOptions {
   readonly manifestPath: string;
-  readonly schemaVersion: number;
+  /** When omitted, verify any manifest schema supported by this reader. */
+  readonly schemaVersion?: number;
   readonly artifacts: Readonly<Record<string, string>>;
 }
 

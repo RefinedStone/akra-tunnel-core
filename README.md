@@ -13,11 +13,11 @@ Recovery loads the same conversation URL at most `maxResumes` times, persisted p
 The `legacy` entry is the private launcher's continuation integration. It does not register any local machine tools. Text jobs should use the `chat` entry only. The launcher must supply its own synchronous `runtime.usedTunnelApp(conversation, appIds)` classifier. The host passes parsed conversation data to the classifier locally and uses its boolean result for enrollment.
 
 `akra-tunnel-core/tunnel` exports `TunnelRuntimeService`. Pass a local `manifestPath`,
-the expected `schemaVersion`, and `artifacts`, which maps each required top-level SHA-256
+an optional exact `schemaVersion`, and `artifacts`, which maps each required top-level SHA-256
 field in the manifest to a local artifact path. `await service.getStatus()` returns
 `{ state: "ready" }` when the schema and all hashes match, `{ state: "missing" }`
 when the manifest is absent, or `{ state: "invalid" }` otherwise. The check reads
-the configured files and does not start the runtime.
+the configured files and does not start the runtime. Omitting the schema accepts versions 23 and 24. Writers use `TUNNEL_RUNTIME_SCHEMA_VERSION` to emit the current format.
 
 `akra-tunnel-core/protocol` selects the wire format for each request. Pass the method, request metadata and the host descriptor to `routeMcpRequest`. Send discovery results and errors directly. Forward legacy and modern calls to the host. Apply `completeMcpResult` only to the matching modern success response. The host owns request correlation, transport, advertised capabilities and tool registration.
 
