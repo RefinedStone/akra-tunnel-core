@@ -4,7 +4,7 @@ import { MCP_DISCOVERY_VERSION, MCP_PROTOCOL_VERSION_KEY, completeMcpResult, con
 import { requestActivities } from "akra-tunnel-core/activity";
 
 const info = { name: "example", version: "1" };
-const descriptor = { info, capabilities: { tools: {} }, instructions: "Example" };
+const descriptor = { info, capabilities: { tools: {}, resources: {} }, instructions: "Example" };
 const meta = {
   [MCP_PROTOCOL_VERSION_KEY]: MCP_DISCOVERY_VERSION,
   "io.modelcontextprotocol/clientCapabilities": {},
@@ -31,6 +31,10 @@ test("modern requests validate metadata, version and supported methods", () => {
   assert.equal(unsupported.error.code, -32022);
   assert.deepEqual(unsupported.error.data.supported, [MCP_DISCOVERY_VERSION]);
   assert.equal(route("unknown", meta).error.code, -32601);
+  const toolsOnly = { ...descriptor, capabilities: { tools: {} } };
+  assert.equal(routeMcpRequest("resources/list", meta, toolsOnly).error.code, -32601);
+  assert.equal(routeMcpRequest("tools/list", meta, toolsOnly).kind, "modern");
+  assert.equal(routeMcpRequest("tools/call", meta, { ...descriptor, capabilities: {} }).error.code, -32601);
   for (const method of ["tools/list", "resources/list", "resources/read", "resources/templates/list"]) {
     assert.equal(route(method, meta).kind, "modern");
     assert.equal(completeMcpResult(method, {}, info).cacheScope, "private");

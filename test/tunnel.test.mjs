@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { TUNNEL_RUNTIME_SCHEMA_VERSION, TunnelRuntimeService } from "akra-tunnel-core/tunnel";
+import { installedCoreContractSha256, TUNNEL_RUNTIME_SCHEMA_VERSION, TunnelRuntimeService } from "akra-tunnel-core/tunnel";
 
 test("reads the manifest and verifies declared artifacts without executing them", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "akra-runtime-status-"));
@@ -31,7 +31,10 @@ test("reads the manifest and verifies declared artifacts without executing them"
   await writeFile(manifestPath, JSON.stringify({ schemaVersion: TUNNEL_RUNTIME_SCHEMA_VERSION, entrySha256 }));
   assert.equal((await compatible.getStatus()).state, "ready");
   await expectState("invalid");
-  for (const schemaVersion of [22, TUNNEL_RUNTIME_SCHEMA_VERSION + 1, undefined, "23"]) {
+  await writeFile(manifestPath, JSON.stringify({ schemaVersion: 22, entrySha256 }));
+  assert.equal((await compatible.getStatus()).state, "ready");
+  await expectState("invalid");
+  for (const schemaVersion of [21, TUNNEL_RUNTIME_SCHEMA_VERSION + 1, undefined, "23"]) {
     await writeFile(manifestPath, JSON.stringify({ schemaVersion, entrySha256 }));
     assert.equal((await compatible.getStatus()).state, "invalid");
   }
@@ -42,4 +45,31 @@ test("reads the manifest and verifies declared artifacts without executing them"
   await expectState("invalid");
   await rm(entry);
   await expectState("invalid");
+});
+
+test("installed readers verify local core dependencies starting with schema 24", async t => {
+  const root = await mkdtemp(join(tmpdir(), "core-reader-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const manifestPath = join(root, "manifest.json");
+  const entry = join(root, "entry.js");
+  const entrySha256 = createHash("sha256").update("fixture").digest("hex");
+  await writeFile(entry, "fixture");
+  const reader = new TunnelRuntimeService({ manifestPath, artifacts: { entrySha256: entry }, verifyInstalledCore: true });
+  const save = (schemaVersion, fields = {}) => writeFile(manifestPath, JSON.stringify({ schemaVersion, entrySha256, ...fields }));
+  for (const legacy of [22, 23]) {
+    await save(legacy);
+    assert.equal((await reader.getStatus()).state, "ready");
+  }
+  await save(24);
+  assert.equal((await reader.getStatus()).state, "invalid");
+  const pkg = join(root, "node_modules", "akra-tunnel-core");
+  await mkdir(pkg, { recursive: true });
+  for (const file of ["package.json", "protocol.mjs", "activity.mjs"]) {
+    await cp(new URL("../" + file, import.meta.url), join(pkg, file));
+  }
+  assert.equal((await reader.getStatus()).state, "ready");
+  await save(24, { coreContractSha256: await installedCoreContractSha256(root) });
+  assert.equal((await reader.getStatus()).state, "ready");
+  await writeFile(join(pkg, "activity.mjs"), "// different build");
+  assert.equal((await reader.getStatus()).state, "invalid");
 });

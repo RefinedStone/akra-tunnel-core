@@ -17,7 +17,7 @@ an optional exact `schemaVersion`, and `artifacts`, which maps each required top
 field in the manifest to a local artifact path. `await service.getStatus()` returns
 `{ state: "ready" }` when the schema and all hashes match, `{ state: "missing" }`
 when the manifest is absent, or `{ state: "invalid" }` otherwise. The check reads
-the configured files and does not start the runtime. Omitting the schema accepts versions 23 and 24. Writers use `TUNNEL_RUNTIME_SCHEMA_VERSION` to emit the current format.
+the configured files and does not start the runtime. Omitting the schema accepts versions 22, 23 and 24. For an installed agent, set `verifyInstalledCore: true`. Starting at schema 24 this checks the local protocol and activity modules. When the installer recorded `coreContractSha256`, it also verifies their bytes and package metadata. Writers use `TUNNEL_RUNTIME_SCHEMA_VERSION` to emit the current format.
 
 `akra-tunnel-core/protocol` selects the wire format for each request. Pass the method, request metadata and the host descriptor to `routeMcpRequest`. Send discovery results and errors directly. Forward legacy and modern calls to the host. Apply `completeMcpResult` only to the matching modern success response. The host owns request correlation, transport, advertised capabilities and tool registration.
 

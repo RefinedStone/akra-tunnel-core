@@ -1,6 +1,6 @@
 {
   "name": "akra-tunnel-core",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Host-independent Akra Tunnel chat, MCP discovery and activity contracts",
   "type": "module",
   "license": "MIT",
