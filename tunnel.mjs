@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
+export const TUNNEL_RUNTIME_SCHEMA_VERSION = 24;
+// Both manifest formats store top-level SHA-256 fields for caller-selected artifacts.
+const readableSchemas = new Set([23, TUNNEL_RUNTIME_SCHEMA_VERSION]);
+
 export class TunnelRuntimeService {
   #manifestPath;
   #schemaVersion;
@@ -23,7 +27,9 @@ export class TunnelRuntimeService {
     }
     try {
       const manifest = JSON.parse(raw);
-      if (manifest?.schemaVersion !== this.#schemaVersion) return { state: "invalid" };
+      const schema = manifest?.schemaVersion;
+      const supported = this.#schemaVersion === undefined ? readableSchemas.has(schema) : schema === this.#schemaVersion;
+      if (!supported) return { state: "invalid" };
       for (const [key, file] of this.#artifacts) {
         const digest = Object.hasOwn(manifest, key) && manifest[key];
         if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) return { state: "invalid" };

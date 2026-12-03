@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { TunnelRuntimeService } from "akra-tunnel-core/tunnel";
+import { TUNNEL_RUNTIME_SCHEMA_VERSION, TunnelRuntimeService } from "akra-tunnel-core/tunnel";
 
 test("reads the manifest and verifies declared artifacts without executing them", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "akra-runtime-status-"));
@@ -25,6 +25,16 @@ test("reads the manifest and verifies declared artifacts without executing them"
   await expectState("invalid");
   await writeFile(manifestPath, JSON.stringify({ schemaVersion: 23 }));
   await expectState("invalid");
+  await writeFile(manifestPath, JSON.stringify({ schemaVersion: 23, entrySha256 }));
+  const compatible = new TunnelRuntimeService({ manifestPath, artifacts });
+  assert.equal((await compatible.getStatus()).state, "ready");
+  await writeFile(manifestPath, JSON.stringify({ schemaVersion: TUNNEL_RUNTIME_SCHEMA_VERSION, entrySha256 }));
+  assert.equal((await compatible.getStatus()).state, "ready");
+  await expectState("invalid");
+  for (const schemaVersion of [22, TUNNEL_RUNTIME_SCHEMA_VERSION + 1, undefined, "23"]) {
+    await writeFile(manifestPath, JSON.stringify({ schemaVersion, entrySha256 }));
+    assert.equal((await compatible.getStatus()).state, "invalid");
+  }
   await writeFile(manifestPath, JSON.stringify({ schemaVersion: 23, entrySha256 }));
   delete artifacts.entrySha256;
   await expectState("ready");
