@@ -2,7 +2,10 @@ export const MCP_PROTOCOL_VERSION_KEY = "io.modelcontextprotocol/protocolVersion
 export const MCP_DISCOVERY_VERSION = "2026-07-28";
 const clientInfoKey = "io.modelcontextprotocol/clientInfo";
 const serverInfoKey = "io.modelcontextprotocol/serverInfo";
-const methods = new Set(["tools/call", "tools/list", "resources/list", "resources/read", "resources/templates/list"]);
+const capabilityForMethod = new Map([
+  ["tools/call", "tools"], ["tools/list", "tools"],
+  ["resources/list", "resources"], ["resources/read", "resources"], ["resources/templates/list", "resources"],
+]);
 const privateCache = { ttlMs: 0, cacheScope: "private" };
 
 function isRecord(value) {
@@ -30,7 +33,8 @@ export function routeMcpRequest(method, metadata, descriptor) {
       supportedVersions: [MCP_DISCOVERY_VERSION], capabilities: descriptor.capabilities, instructions: descriptor.instructions,
     }, descriptor.info) };
   }
-  if (!methods.has(method)) {
+  const capability = capabilityForMethod.get(method);
+  if (!capability || !isRecord(descriptor.capabilities[capability])) {
     return { kind: "error", error: { code: -32601, message: "Method not supported with this MCP protocol version" } };
   }
   return { kind: "modern" };
