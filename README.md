@@ -34,3 +34,36 @@ npm install "git+https://github.com/RefinedStone/akra-tunnel-core.git#<full-comm
 ```
 
 For a portable tarball, run `npm pack --ignore-scripts` in a checkout of that commit and install the tarball by its repository-relative path.
+
+## MCP 응답 완료와 프로세스 종료
+
+`completeMcpResult`의 `resultType: "complete"`는 **이번 MCP 응답이 끝났다**는 뜻입니다. 호스트 프로세스가 종료됐거나 성공했다는 뜻이 아닙니다. 세 상태를 별도로 소비해야 합니다.
+
+| 상태 | 판단하는 주체와 값 |
+| --- | --- |
+| MCP 응답 완료 | core의 `resultType` |
+| 호스트 작업 종료·성공 | 호스트 계약의 `running`, `completed`, `exitCode` 등 |
+| 출력 수집 완료 | 호스트 계약의 `hasMore`, `nextSeq` 등 |
+
+`running: true`나 종료 뒤 `hasMore: true`인 결과에도 MCP 응답 자체는 완료될 수 있습니다. 성공 문구가 출력되어도 최종 종료 코드가 실패일 수 있습니다. core는 로그 문구로 상태를 추론하지 않으며 `isError`와 `exitCode`를 서로 변환하지 않습니다.
+
+`content`, `structuredContent`, 출력 커서, 호스트 확장 필드 및 기존 `_meta`를 유지합니다. 새 최상위 객체와 `_meta`를 만들고 입력을 변경하지 않습니다. 의도적인 envelope 변경은 `resultType`, `_meta["io.modelcontextprotocol/serverInfo"]`, 그리고 tools/call 이외 응답의 private-cache 필드뿐입니다. 중첩 payload는 복사하지 않고 같은 참조를 유지합니다.
+
+현대식 요청으로 라우팅된 **JSON-RPC result**에만 래퍼를 적용합니다. `isError: true`인 도구 결과도 JSON-RPC result이므로 감쌀 수 있습니다. JSON-RPC의 `error` 응답과 legacy 응답에는 적용하지 않습니다.
+
+호스트가 다음과 같은 프로세스 계약을 제공한다면 소비자는 종료 상태와 출력 커서를 별도로 사용합니다. 이는 예시 호스트 계약이며 core가 강제하는 공통 스키마가 아닙니다.
+
+```js
+const payload = response.structuredContent;
+const finished = payload.running === false && payload.completed === true;
+const succeeded = finished && payload.exitCode === 0;
+const mustPoll = payload.running === true || payload.hasMore === true;
+if (mustPoll) {
+  response = await host.readProcess({
+    sessionId: payload.sessionId,
+    afterSeq: payload.nextSeq,
+  });
+}
+```
+
+core 계약의 synthetic 검증은 [#15](https://github.com/RefinedStone/akra-tunnel-core/issues/15), 실제 호스트 adapter·compact·실패 출력 검증은 [akra-tunnel #100](https://github.com/akra-devs/akra-tunnel/issues/100)에서 담당합니다.
