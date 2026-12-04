@@ -86,17 +86,22 @@ async function harness(t, { cdp = true, approvalMs = 60_000 } = {}) {
   const b = browser();
   b.body(`<form><div id="prompt-textarea" contenteditable="true"></div><button type="button" data-testid="send-button">s</button></form>`);
   let marker;
-  const commands = [];
+  const commands = [], events = [];
   const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; onSleep(); } };
-  let onSleep = () => {}, observeFailures = 0, attachFailure = false;
+  let onSleep = () => {}, afterTarget = () => {}, afterPress = () => {}, active = true, observeFailures = 0, attachFailure = false;
   const page = {
-    url: () => conversation,
+    url: () => b.window.location.href,
+    assertActive() { if (!active) throw new Error("TAKEOVER"); },
     load: async () => {},
     focus: () => {},
     insertText(text) { marker = text.split("\n")[0]; b.document.querySelector("#prompt-textarea").textContent = text; },
     evaluate: async (fn, args) => {
       if (args.action === "observe" && observeFailures-- > 0) throw new Error("RENDERER_UNAVAILABLE");
-      return b.evaluate(fn, args);
+      const result = b.evaluate(fn, args);
+      if (args.action === "approve" && result.state === "ready") {
+        const callback = afterTarget; afterTarget = () => {}; callback();
+      }
+      return result;
     },
     ...(cdp ? { cdp: {
       attached: false,
@@ -105,6 +110,8 @@ async function harness(t, { cdp = true, approvalMs = 60_000 } = {}) {
       async sendCommand(method, params) {
         assert.equal(this.attached, true);
         commands.push(method);
+        events.push(params.type);
+        if (params.type === "mousePressed") { const callback = afterPress; afterPress = () => {}; callback(); }
         // A press and a release on the same point make one click.
         if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") b.document.elementFromPoint(params.x, params.y).click();
       },
@@ -115,7 +122,9 @@ async function harness(t, { cdp = true, approvalMs = 60_000 } = {}) {
   const host = make(lease);
   assert.equal((await host.submit({ requestId: "job", session: { mode: "continue", chatUrl: conversation }, instruction: "fixture", maxResumes: 0 })).delivery, "host_acknowledged");
   const turn = html => b.body(`<main>${userTurn(marker)}<div data-message-author-role="assistant">${html}</div></main>`);
-  return { home, host, b, clock, commands, turn, lease, make,
+  return { home, host, b, clock, commands, events, turn, lease, make,
+    afterTarget(callback) { afterTarget = callback; }, afterPress(callback) { afterPress = callback; },
+    navigate(url) { b.window.history.replaceState(null, "", url); }, takeOver() { active = false; },
     failObservations(count = 1) { observeFailures = count; }, failAttach(value) { attachFailure = value; },
     onSleep(callback) { onSleep = callback; } };
 }
@@ -260,4 +269,72 @@ test("CDP attach failure dispatches nothing and does not consume the approval de
   f.failAttach(false);
   assert.equal((await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" })).clicked, true);
   assert.deepEqual(f.b.clicks, ["Allow once"]);
+});
+
+const anotherConversation = "https://chatgpt.com/c/00000000-0000-4000-8000-000000000002";
+
+test("approval recheck refuses a page already moved away from the observed conversation", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  const id = (await f.host.observe("job")).approval.id;
+  f.navigate(anotherConversation);
+  const result = await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" });
+  assert.equal(result.clicked, false);
+  assert.equal(result.reason, "approval_changed");
+  assert.deepEqual(f.commands, []);
+  assert.deepEqual(f.b.clicks, []);
+});
+
+test("approval recheck refuses navigation after its target snapshot before dispatch", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  const id = (await f.host.observe("job")).approval.id;
+  f.afterTarget(() => f.navigate(anotherConversation));
+  const result = await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" });
+  assert.equal(result.clicked, false);
+  assert.equal(result.reason, "approval_changed");
+  assert.deepEqual(f.commands, []);
+  assert.deepEqual(f.b.clicks, []);
+  f.navigate(conversation);
+  assert.equal((await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" })).clicked, true);
+  assert.deepEqual(f.b.clicks, ["Allow once"]);
+});
+
+test("approval recheck refuses a replacement card at the same coordinates", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  const id = (await f.host.observe("job")).approval.id;
+  f.afterTarget(() => f.turn(card("en", { app: "Another fixture app" })));
+  const result = await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" });
+  assert.equal(result.clicked, false);
+  assert.equal(result.reason, "approval_changed");
+  assert.deepEqual(f.commands, []);
+  assert.deepEqual(f.b.clicks, []);
+});
+
+test("approval recheck never releases a press into a different conversation", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  const id = (await f.host.observe("job")).approval.id;
+  f.afterPress(() => f.navigate(anotherConversation));
+  const result = await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" });
+  assert.equal(result.reason, "approval_unconfirmed");
+  assert.deepEqual(f.events, ["mousePressed"]);
+  assert.deepEqual(f.b.clicks, []);
+  f.navigate(conversation);
+  await f.lease.release();
+  const lease = await acquireHostLease(f.home);
+  const restarted = f.make(lease);
+  assert.equal((await restarted.resolveApproval("job", { cardId: id, decision: "allow_once" })).reason, "approval_repeated");
+  assert.deepEqual(f.events, ["mousePressed"]);
+  await lease.release();
+});
+
+test("approval recheck honors takeover after sampling without dispatching", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  const id = (await f.host.observe("job")).approval.id;
+  f.afterTarget(() => f.takeOver());
+  await assert.rejects(f.host.resolveApproval("job", { cardId: id, decision: "allow_once" }), /TAKEOVER/);
+  assert.deepEqual(f.commands, []);
 });
