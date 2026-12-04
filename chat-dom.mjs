@@ -1,5 +1,5 @@
 // Runs in the renderer. Keep it self-contained for PagePort serialization.
-export function chatDom({ action, marker, draft, expectedUrl, bootstrap }) {
+export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip }) {
   if (location.origin !== "https://chatgpt.com") return { phase: "blocked" };
   if (expectedUrl && location.href !== expectedUrl) return { phase: "unknown" };
   const normalize = text => String(text ?? "").replace(/\s+/g, " ").trim();
@@ -89,13 +89,24 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap }) {
     : [...document.querySelectorAll('[role="group"][aria-label="Composer mode"] button,button[role="radio"]')]
       .some(node => visible(node) && selected(node) && /^work$/i.test(normalize(node.textContent)));
   if (work) return { ready: false, clicked: false, phase: "blocked", reason: "work_mode" };
-  // Only the plain chat composer is accepted. Never select apps, attach
-  // files, clear user drafts, or click a retry button.
+  // Only the plain chat composer is accepted. Never attach files, clear user
+  // drafts, or click a retry button. An app chip is accepted only at send,
+  // and only the one the caller selected, checked in this same evaluation.
+  const mention = '[app-mention-path],[data-prompt-link-href^="app://"]';
+  const mentions = [...(region?.querySelectorAll(mention) ?? [])].filter(node => !node.parentElement?.closest(mention));
+  if (action === "send" && chip) {
+    const node = mentions.length === 1 && composer?.contains(mentions[0]) ? mentions[0] : null;
+    const name = normalize(node?.getAttribute("app-mention-name") || node?.getAttribute("app-mention-display-name") || node?.getAttribute("data-prompt-link-label")?.replace(/^\$/, "") || node?.textContent);
+    const appId = (node?.getAttribute("app-mention-path") || node?.getAttribute("data-prompt-link-href") || "").replace(/^app:\/\//, "");
+    if (!node || name !== chip.name || appId !== chip.appId) return { clicked: false, phase, reason: "connector_unconfirmed" };
+  }
   if (!composer || !region || stops.length || (bootstrap && turns.length) || matched ||
-      region.querySelector('img,[data-testid*="attachment"],[data-testid*="file-thumbnail"],[app-mention-path],[data-prompt-link-href^="app://"]')) {
+      [...region.querySelectorAll('img,[data-testid*="attachment"],[data-testid*="file-thumbnail"]')].some(node => !node.closest(mention)) ||
+      mentions.length !== (action === "send" && chip ? 1 : 0) || mentions.some(node => !composer.contains(node))) {
     return { ready: false, phase, ...(issue ? { reason: issue } : {}) };
   }
   const clone = composer.cloneNode(true);
+  clone.querySelectorAll(mention).forEach(node => node.remove());
   clone.querySelectorAll("br").forEach(node => node.replaceWith(document.createTextNode("\n")));
   clone.querySelectorAll("p,div,li").forEach(node => { node.prepend("\n"); node.append("\n"); });
   const text = normalize(composer.value ?? clone.textContent);
