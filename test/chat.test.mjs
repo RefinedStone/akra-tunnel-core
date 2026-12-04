@@ -20,7 +20,7 @@ async function harness(t) {
   let url = "about:blank", draft, clicks = 0, loads = [], sample = { phase: "unknown" }, lost = false, blocked = false;
   let active = true, focusReply = null, onSleep = () => {}, onLoad = () => {};
   let prepareReply = { point: { x: 25, y: 35 } }, confirmReply, failInput = false, attached = true, failAttach = false, attaches = 0, prepares = 0;
-  const input = [];
+  const input = [], actions = [];
   let onInput = () => {};
   const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; onSleep(); } };
   const page = {
@@ -30,6 +30,7 @@ async function harness(t) {
     assertActive: () => { if (!active) throw new Error("TAKEOVER"); },
     insertText: text => { draft = text; },
     async evaluate(_fn, args) {
+      actions.push(args.action);
       if (args.action === "focus") return focusReply ?? (blocked ? { phase: "blocked" } : { ready: true });
       if (args.action === "send") {
         assert.equal(draft, args.draft);
@@ -58,7 +59,7 @@ async function harness(t) {
     onInput(params.type);
     if (failInput && params.type === "mousePressed") throw new Error("RESPONSE_LOST");
   } };
-  return { home, lease, make, clock, get clicks() { return clicks; }, loads, input,
+  return { home, lease, make, clock, get clicks() { return clicks; }, loads, input, actions,
     get draft() { return draft; },
     useCdp(options = {}) { page.cdp = cdp; attached = options.attached ?? true; failAttach = options.failAttach ?? false; },
     get attaches() { return attaches; }, get prepares() { return prepares; }, confirm(reply) { confirmReply = reply; }, prepare(reply) { prepareReply = reply; }, failInput() { failInput = true; },
@@ -375,6 +376,30 @@ test("a rejected draft or a missing send point presses nothing", async t => {
   const rejected = await f.make(f.lease).submit(request);
   assert.deepEqual([rejected.delivery, rejected.phase], ["not_sent", "unknown"]);
   assert.deepEqual(f.input, []);
+});
+
+test("a send button drawn after the draft gets the one press; one that never comes leaves no draft", async t => {
+  const late = await harness(t);
+  late.useCdp();
+  late.prepare({ ready: false, clicked: false, phase: "unknown", inserted: true });
+  let sleeps = 0;
+  late.onSleep(() => { if (++sleeps === 2) late.confirm({ point: { x: 25, y: 35 } }); });
+  late.sample({ phase: "running", markerObserved: true });
+  const sent = await late.make(late.lease, { clock: late.clock, readinessMs: 1_000 }).submit(request);
+  assert.equal(sent.delivery, "host_acknowledged");
+  assert.equal(late.presses(), 1);
+  assert.deepEqual(late.actions.slice(0, 4), ["focus", "prepare", "confirm", "confirm"]);
+  assert.ok(!late.actions.includes("clear"));
+
+  const never = await harness(t);
+  never.useCdp();
+  never.prepare({ ready: false, clicked: false, phase: "unknown", inserted: true });
+  const dropped = await never.make(never.lease, { clock: never.clock, readinessMs: 1_000 }).submit(request);
+  assert.deepEqual([dropped.delivery, dropped.phase], ["not_sent", "unknown"]);
+  assert.deepEqual(never.input, []);
+  assert.equal(never.actions.filter(action => action === "clear").length, 1);
+  assert.equal(never.actions.at(-1), "clear");
+  assert.ok(never.clock.at <= 1_000);
 });
 
 test("an unconfirmed trusted press is send_uncertain and never repeats across a restart", async t => {

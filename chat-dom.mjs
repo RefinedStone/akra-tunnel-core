@@ -260,6 +260,17 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
       ? children.map(read).join("\n") : read(content);
   };
   const preparedText = chip ? "\n" + draft : draft;
+  // A draft left by an earlier failed attempt starts with its own marker line. It blocks every
+  // later job, so focus removes it; any other draft belongs to the user and stays.
+  if (action === "focus" && !chip && /^\[akra-chat:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\]$/i.test(exact().split("\n")[0])) {
+    if (selectDraft()) document.execCommand("delete");
+    return { ready: false, phase, diagnostic: { ...diagnose("akra_draft"), cleared: !textOf() } };
+  }
+  // Removes only this job's own unchanged draft.
+  if (action === "clear") {
+    if (exact() === preparedText && selectDraft()) document.execCommand("delete");
+    return { cleared: !textOf() };
+  }
   if (action === "prepare") {
     // A draft inserted after the readiness check belongs to the user; never replace it.
     if (text || !selectDraft()) return { ready: false, clicked: false, phase, diagnostic: diagnose(text ? "draft_present" : "select") };
@@ -283,6 +294,9 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   }
   const diagnostic = diagnose(check, drafted
     ? { matched: current === preparedText, expectedLength: preparedText.length, actualLength: current?.length ?? null } : undefined);
+  // ChatGPT draws its send button after it renders the draft. An unchanged draft stays for the
+  // caller to confirm again; the caller clears it when the button never comes.
+  if (drafted && current === preparedText) return { ready: false, clicked: false, phase, inserted: true, diagnostic };
   // Clear only this attempt's text, retaining its verified app chip.
   if (action === "prepare" && selectDraft()) document.execCommand("delete");
   return { ready: false, clicked: false, phase, diagnostic };

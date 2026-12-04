@@ -158,7 +158,7 @@ test("a card-less stall is reported only when a Work proposal has neither progre
 
 // Plain-text editing as a contenteditable composer does it: one paragraph per line, and an empty
 // line keeps its placeholder <br>. `shortcuts` mimics the Markdown rewrite typed input receives.
-function prepare(draft, { body = composer, shortcuts = false, covered = false, chip } = {}) {
+function prepare(draft, { body = composer, shortcuts = false, covered = false, chip, clear = false } = {}) {
   const { window } = new JSDOM(`<!doctype html><body>${body}</body>`, { url: home });
   const { document } = window;
   window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 10, height: 10, left: 20, top: 30 });
@@ -193,7 +193,9 @@ function prepare(draft, { body = composer, shortcuts = false, covered = false, c
   try {
     const result = chatDom({ action: "prepare", marker, draft, expectedUrl: home, bootstrap: true, chip });
     const editor = document.querySelector("#prompt-textarea");
-    return { result, clicks, commands, left: editor.value ?? editor.textContent, chips: editor.querySelectorAll("[app-mention-path]").length };
+    const kept = editor.value ?? editor.textContent;
+    const cleared = clear ? chatDom({ action: "clear", marker, draft, expectedUrl: home, bootstrap: true, chip }) : undefined;
+    return { result, clicks, commands, kept, cleared, left: editor.value ?? editor.textContent, chips: editor.querySelectorAll("[app-mention-path]").length };
   } finally { Object.assign(globalThis, saved); window.close(); }
 }
 
@@ -235,9 +237,11 @@ test("prepare gives no point unless exactly one visible, enabled send button exi
     `<button data-testid="send-button" style="display:none">s</button>`,
   ];
   for (const buttons of cases) {
-    const prepared = prepare(`${marker}\n\nfixture`, { body: form(buttons) });
+    // The unchanged draft waits for a later confirm; the caller's clear removes it.
+    const prepared = prepare(`${marker}\n\nfixture`, { body: form(buttons), clear: true });
     assert.equal(prepared.result.point, undefined, buttons);
-    assert.deepEqual([prepared.clicks, prepared.left], [0, ""], buttons);
+    assert.deepEqual([prepared.result.inserted, prepared.result.diagnostic.check], [true, "send_count"], buttons);
+    assert.deepEqual([prepared.clicks, prepared.kept, prepared.cleared, prepared.left], [0, `${marker}fixture`, { cleared: true }, ""], buttons);
   }
 });
 
@@ -248,8 +252,9 @@ test("prepare preserves a user draft inserted after readiness and rejects a cove
   assert.equal(edited.result.point, undefined);
   assert.equal(edited.left, "user draft");
   assert.deepEqual(edited.commands, []);
-  const covered = prepare(marker + "\n\nfixture", { covered: true });
+  const covered = prepare(marker + "\n\nfixture", { covered: true, clear: true });
   assert.equal(covered.result.point, undefined);
+  assert.equal(covered.result.diagnostic.check, "send_covered");
   assert.equal(covered.clicks, 0);
   assert.equal(covered.left, "");
 });
