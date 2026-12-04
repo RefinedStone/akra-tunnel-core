@@ -60,6 +60,25 @@ export interface ChatObservation {
   recovery: "none" | "in_progress" | "exhausted";
   resumes: number;
   chatUrl?: string;
+  /** The current turn's tool approval card, with phase `blocked` and reason `approval`. Not persisted. */
+  approval?: ChatApproval;
+}
+
+export interface ChatApproval {
+  /** Stable for one card element. A new card, even for the same tool, has a new id. */
+  id: string;
+  app: string;
+  tool?: string;
+  details?: string;
+}
+
+export type ChatApprovalDecision = "allow_once" | "deny";
+
+export interface ChatApprovalResult {
+  /** True after one click was dispatched. Never more than one per card. */
+  clicked: boolean;
+  reason?: "approval_changed" | "approval_repeated" | "approval_timeout" | "approval_ambiguous" | "approval_unconfirmed" | "cdp_unavailable";
+  observation: ChatObservation;
 }
 
 export class ChatSessionService {
@@ -71,6 +90,8 @@ export class ChatSessionService {
     /** A complete answer must stay the same for this long. Default 2000. */
     settleMs?: number;
     clock?: { now(): number; sleep(ms: number): Promise<void> };
+    /** Time to decide on an approval card after it is first observed. Default 60000. */
+    approvalMs?: number;
   });
   /** `cooldownMs` is the time left before a submit may touch the page after a rate limit. */
   status(): { host: boolean; reason?: "chat_host_busy" | "chat_rate_limited"; cooldownMs?: number };
@@ -78,5 +99,7 @@ export class ChatSessionService {
   /** Non-owners read only the last persisted observation; only the owner polls or recovers the page. */
   observe(requestId: string): Promise<ChatObservation | null>;
   readResult(requestId: string): Promise<string | null>;
+  /** Clicks Allow once or Deny of the observed card through `PagePort.cdp`, after Stop disappears. */
+  resolveApproval(requestId: string, choice: { cardId: string; decision: ChatApprovalDecision }): Promise<ChatApprovalResult | null>;
   stop(requestId: string): Promise<ChatObservation | null>;
 }

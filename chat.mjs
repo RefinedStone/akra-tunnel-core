@@ -26,7 +26,24 @@ const publicObservation = ({ requestId, delivery, phase, reason, evidence, recov
 const cooldownSteps = [5 * 60_000, 15 * 60_000, 30 * 60_000];
 // Time for the handoff card to close after "Stay in Chat".
 const handoffMs = 1_000;
+// Card text goes only to the caller that observes it; the job file keeps the card id.
+const withApproval = (observation, live) => live?.approval && observation.phase === "blocked" ? { ...observation, approval: live.approval } : observation;
 const systemClock = { now: () => Date.now(), sleep: ms => delay(ms) };
+// Keep each card's first decision window and click journal even when the renderer
+// loses a sample, briefly removes a card, or shows another card before this one.
+function rememberApproval(record, approval, now) {
+  const history = record.approvalHistory ??= [];
+  // Older records have only the latest approval; migrate it without resetting time.
+  if (record.approval && !history.some(entry => entry.id === record.approval.id)) history.push(record.approval);
+  if (!approval) return undefined;
+  let entry = history.find(item => item.id === approval.id);
+  if (!entry) {
+    entry = { id: approval.id, seenAt: now };
+    history.push(entry);
+  }
+  return entry;
+}
+
 
 export class ChatSessionService {
   #home;
@@ -35,16 +52,19 @@ export class ChatSessionService {
   #readyMs;
   #settleMs;
   #clock;
+  #approvalMs;
   // shortcut: cooldown lives in memory only, so a host restart forgets it; persist it beside chat-jobs-v1 if restarts hit limits.
   #limits = 0;
   #coolUntil = 0;
 
-  constructor({ home, lease, pageFor, readinessMs = 10_000, settleMs = 2_000, clock = systemClock }) {
+  constructor({ home, lease, pageFor, readinessMs = 10_000, settleMs = 2_000, clock = systemClock, approvalMs = 60_000 }) {
     this.#home = home;
     this.#state = leaseState(lease);
     this.#pageFor = pageFor;
     if (!Number.isFinite(readinessMs) || readinessMs < 0 || readinessMs > 60_000) throw new Error("CHAT_READINESS_INVALID");
     if (!Number.isFinite(settleMs) || settleMs < 0 || settleMs > 60_000) throw new Error("CHAT_SETTLE_INVALID");
+    if (!Number.isFinite(approvalMs) || approvalMs < 0 || approvalMs > 600_000) throw new Error("CHAT_APPROVAL_INVALID");
+    this.#approvalMs = approvalMs;
     this.#readyMs = readinessMs;
     this.#settleMs = settleMs;
     this.#clock = clock;
@@ -275,6 +295,7 @@ export class ChatSessionService {
         if (record.mode !== "temporary" && conversationUrl(observation.chatUrl)) record.chatUrl = observation.chatUrl;
       }
       if (observation.result) record.result = observation.result;
+      record.approval = rememberApproval(record, observation.approval, this.#clock.now());
       if (observation.phase === "complete") record.recovery = "none";
     };
     let current = await this.#settle(page, record, await this.#sample(page, record, true).catch(() => ({ phase: "load_failed" })));
@@ -297,6 +318,7 @@ export class ChatSessionService {
       }
     }
     await save(record);
+    return current;
   }
 
   // "Stay in Chat" is clicked at most once per request, with trusted CDP mouse input and never
@@ -341,13 +363,14 @@ export class ChatSessionService {
     return this.#run(requestId, async (record, save) => {
       if (!record) return null;
       await this.#settleUncertain(record, save);
+      let live;
       if (record.delivery !== "not_sent" && !["complete", "stopped"].includes(record.phase)) {
         let page;
         try { page = await this.#pageFor(requestId); }
         catch { record.phase = "load_failed"; record.evidence = "none"; await save(record); }
-        if (page) await this.#observe(page, record, save, true);
+        if (page) live = await this.#observe(page, record, save, true);
       }
-      return publicObservation(record);
+      return withApproval(publicObservation(record), live);
     });
   }
 
@@ -355,6 +378,55 @@ export class ChatSessionService {
     const result = record => record?.phase === "complete" ? record.result ?? null : null;
     if (!this.#state?.active) return this.#readSnapshot(requestId).then(result);
     return this.#run(requestId, result);
+  }
+
+  // One click on Allow once or Deny of the card last observed. Never Always allow or settings.
+  resolveApproval(requestId, { cardId, decision } = {}) {
+    if (typeof cardId !== "string" || !cardId || cardId.length > 64 || !["allow_once", "deny"].includes(decision)) {
+      throw new Error("CHAT_REQUEST_INVALID");
+    }
+    return this.#run(requestId, async (record, save) => {
+      if (!record) return null;
+      const refuse = reason => ({ clicked: false, reason, observation: publicObservation(record) });
+      if (record.approval?.id !== cardId) return refuse("approval_changed");
+      record.approval = rememberApproval(record, record.approval, this.#clock.now());
+      // Persisted before the click: a card is clicked at most once, also across restarts.
+      if (record.approval.clicked) return refuse("approval_repeated");
+      const page = await this.#pageFor(requestId);
+      const cdp = page.cdp;
+      if (!cdp) return refuse("cdp_unavailable");
+      const deadline = record.approval.seenAt + this.#approvalMs;
+      if (this.#clock.now() >= deadline) return refuse("approval_timeout");
+      this.#assertActive(page);
+      try {
+        if (!cdp.isAttached()) await cdp.attach("1.3");
+        if (!cdp.isAttached()) return refuse("cdp_unavailable");
+      } catch { return refuse("cdp_unavailable"); }
+      const look = async () => {
+        this.#assertActive(page);
+        return page.evaluate(chatDom, { action: "approve", marker: record.marker, expectedUrl: await page.url(), cardId, choice: decision === "deny" ? "deny" : "allow" });
+      };
+      let target;
+      // A click while Stop is visible can fail with "Invalid conversation body" (codex-chatgpt-web).
+      while ((target = await look()).state === "busy" && this.#clock.now() < deadline) {
+        await this.#clock.sleep(Math.min(200, Math.max(0, deadline - this.#clock.now())));
+      }
+      if (this.#clock.now() >= deadline) return refuse("approval_timeout");
+      if (target.state === "changed") return refuse("approval_changed");
+      if (target.state !== "ready") return refuse("approval_ambiguous");
+      record.approval.clicked = true;
+      await save(record);
+      this.#assertActive(page);
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        this.#assertActive(page);
+        await cdp.sendCommand("Input.dispatchMouseEvent", { type, x: target.x, y: target.y, button: "left", clickCount: 1 });
+      }
+      const until = this.#clock.now() + 5_000;
+      let gone = false;
+      while (!(gone = (await look()).state === "changed") && this.#clock.now() < until) await this.#clock.sleep(200);
+      const live = await this.#observe(page, record, save, false);
+      return { clicked: true, ...(gone ? {} : { reason: "approval_unconfirmed" }), observation: withApproval(publicObservation(record), live) };
+    });
   }
 
   stop(requestId) {
