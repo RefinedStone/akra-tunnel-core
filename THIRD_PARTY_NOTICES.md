@@ -50,7 +50,7 @@ The MIT license text applying to the MIT-licensed components is reproduced in th
 
 ## Shared continuation engine
 
-The contracts, store, enrollment and runner were moved without Git history from Akra Tunnel revision `3e6347b45bfef60902c63ea91ce8ae655a444881` (MIT, RefinedStone). Only reusable code and synthetic tests belong here; account records, deployment logs and private analysis are excluded. The schema and persisted record format are retained. Zod `4.4.3` matches the source lockfile.
+The contracts, store, enrollment and runner were moved without Git history from Akra Tunnel revision `3e6347b45bfef60902c63ea91ce8ae655a444881` (MIT, RefinedStone). Only reusable code and synthetic tests belong here; account records, deployment logs and private analysis are excluded. The schema and persisted record format are retained. Zod was updated from the source lockfile version `4.4.3` to exact `4.6.7` for the oversized-collection validation security fix (GHSA-mrhx-c7xc-m3w5).
 
 - Zod source: https://github.com/colinhacks/zod
 - License: MIT. Preserve the dependency license when redistributing it.
