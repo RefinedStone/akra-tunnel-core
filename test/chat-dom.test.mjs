@@ -36,6 +36,22 @@ test("completion is structural: a copy action after the answer, in any language,
   assert.equal(observe(`<main>${user}${answer("part")}</main><button data-testid="stop-button">x</button>`).phase, "running");
 });
 
+test("the answer leaves out screen-reader-only headings, by class or by clipped 1px style, and keeps visible content", () => {
+  const content = `<p>visible line</p><pre><code>const x = 1;</code></pre><ul><li>item one</li><li>item two</li></ul>`;
+  const clipped = `style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)"`;
+  const turns = {
+    en: `<article data-chatgpt-search-unit-key="u:assistant"><h6 class="sr-only">ChatGPT said:</h6><div data-message-author-role="assistant"><div class="markdown">${content}</div></div></article>`,
+    ko: `<article data-chatgpt-search-unit-key="u:assistant"><h6 ${clipped}>ChatGPT 답변:</h6><div data-message-author-role="assistant">${content}</div></article>`,
+    inner: `<div data-message-author-role="assistant"><div class="markdown"><span class="sr-only">heading</span>${content}</div></div>`,
+  };
+  for (const [name, turn] of Object.entries(turns)) {
+    const done = observe(`<main>${user}${turn}${copy}</main>${composer}`);
+    assert.equal(done.phase, "complete", name);
+    assert.doesNotMatch(done.result, /ChatGPT|heading/, name);
+    assert.match(done.result, /^visible line\s*const x = 1;\s*item one\s*item two$/, name);
+  }
+});
+
 test("only a visible copy action of this answer counts, and a turn error beats it", () => {
   const feedback = `<div data-turn-key="t"><div class="turn-action-controls"><button>Feedback</button></div></div>`;
   assert.equal(observe(`<main>${user}${answer("part")}${feedback}</main>${composer}`).phase, "unknown");

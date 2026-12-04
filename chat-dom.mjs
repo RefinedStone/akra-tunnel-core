@@ -61,7 +61,19 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   const belongs = node => !!matched && after(matched, node) && (matched === last || !after(turns[turns.indexOf(matched) + 1], node));
   const responses = [...document.querySelectorAll(assistant)].filter(node => visible(node) && belongs(node) && !node.parentElement?.closest(assistant));
   const response = responses.at(-1);
-  const result = String(response?.querySelector(".markdown")?.innerText ?? response?.innerText ?? response?.textContent ?? "").trim();
+  // innerText keeps screen-reader-only nodes, such as the per-turn "ChatGPT said:" heading. They are
+  // drawn clipped to 1px or carry sr-only; the answer is read around them, never by their wording.
+  const srOnly = node => {
+    const style = getComputedStyle(node);
+    return node.classList.contains("sr-only") || style.position === "absolute" && style.overflow === "hidden"
+      && parseFloat(style.width) <= 1 && parseFloat(style.height) <= 1;
+  };
+  const source = response?.querySelector(".markdown") ?? response;
+  const hidden = source ? [...source.querySelectorAll("*")].filter(srOnly) : [];
+  const answerText = node => node.nodeType !== Node.ELEMENT_NODE ? node.textContent : hidden.includes(node) ? ""
+    : !hidden.some(item => node.contains(item)) ? node.innerText ?? node.textContent
+    : [...node.childNodes].map(answerText).filter(part => part.trim()).join("\n");
+  const result = String(source ? answerText(source) : "").trim();
   // The square glyph identifies Stop without its translated label (codex-chatgpt-web, MIT).
   const stopGlyph = 'svg.icon-primary-action > path[d="M4.5 5.75C4.5 5.05964 5.05964 4.5 5.75 4.5H14.25C14.9404 4.5 15.5 5.05964 15.5 5.75V14.25C15.5 14.9404 14.9404 15.5 14.25 15.5H5.75C5.05964 15.5 4.5 14.9404 4.5 14.25V5.75Z"]';
   const stops = controls.filter(node => enabled(node) && (node.getAttribute("data-testid") === "stop-button" || !!node.querySelector(stopGlyph)
