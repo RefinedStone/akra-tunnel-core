@@ -16,11 +16,11 @@ async function harness(t) {
   t.after(() => rm(home, { force: true, recursive: true }));
   const lease = await acquireHostLease(home);
   let url = "about:blank", draft, clicks = 0, loads = [], sample = { phase: "unknown" }, lost = false, blocked = false;
-  let active = true, focusReply = null, onSleep = () => {};
+  let active = true, focusReply = null, onSleep = () => {}, onLoad = () => {};
   const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; onSleep(); } };
   const page = {
     url: () => url,
-    load: async value => { loads.push(value); url = value; },
+    load: async value => { loads.push(value); url = value; onLoad(); },
     focus: () => {},
     assertActive: () => { if (!active) throw new Error("TAKEOVER"); },
     insertText: text => { draft = text; },
@@ -39,7 +39,7 @@ async function harness(t) {
   };
   const make = (current, options) => new ChatSessionService({ home, lease: current, pageFor: () => page, readinessMs: 0, ...options });
   return { home, lease, make, clock, get clicks() { return clicks; }, loads,
-    focus(reply) { focusReply = reply; }, onSleep(callback) { onSleep = callback; },
+    focus(reply) { focusReply = reply; }, onSleep(callback) { onSleep = callback; }, onLoad(callback) { onLoad = callback; },
     sample(next, at = conversation) { sample = next; url = at; },
     lose() { lost = true; }, block() { blocked = true; }, takeOver() { active = false; } };
 }
@@ -181,6 +181,41 @@ test("an answer is complete only when it stays the same through the settle time"
   assert.equal((await host.observe("job")).phase, "complete");
   assert.equal(await host.readResult("job"), "part and more");
   assert.equal(f.clock.at, 4_000);
+});
+
+test("a second temporary job on the same URL starts from a fresh load", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease);
+  const temporary = "https://chatgpt.com/?temporary-chat=true";
+  f.sample({ phase: "unknown" }, temporary);
+  await host.submit({ ...request, session: { mode: "temporary" } });
+  await host.submit({ ...request, requestId: "next", session: { mode: "temporary" } });
+  assert.deepEqual(f.loads, [temporary, temporary]);
+});
+
+test("a completion seen after a recovery load also waits for the settle time", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease, { clock: f.clock, settleMs: 2_000 });
+  await host.submit({ ...request, session: { mode: "continue", chatUrl: conversation } });
+  f.sample({ phase: "disconnected", markerObserved: true, chatUrl: conversation });
+  f.onLoad(() => f.sample({ phase: "complete", markerObserved: true, result: "part", chatUrl: conversation }));
+  f.onSleep(() => f.sample({ phase: "complete", markerObserved: true, result: "part and more", chatUrl: conversation }));
+  assert.equal((await host.observe("job")).phase, "running");
+  assert.equal(await host.readResult("job"), null);
+});
+
+test("a limit seen after delivery keeps the conversation URL for a later recovery", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease, { clock: f.clock, settleMs: 0 });
+  await host.submit(request);
+  f.sample({ phase: "limited", reason: "rate_limited", markerObserved: true, assistantProgress: true, chatUrl: conversation });
+  const limited = await host.observe("job");
+  assert.deepEqual([limited.phase, limited.delivery, limited.chatUrl], ["limited", "progress_observed", conversation]);
+  f.sample({ phase: "unknown" }, "about:blank");
+  f.onLoad(() => f.sample({ phase: "running", markerObserved: true, chatUrl: conversation }));
+  const recovered = await host.observe("job");
+  assert.deepEqual([recovered.phase, recovered.recovery], ["running", "none"]);
+  assert.equal(f.loads.at(-1), conversation);
 });
 
 test("a Work conversation is refused with its reason and nothing is sent", async t => {

@@ -35,6 +35,23 @@ test("completion is structural: a copy action after the answer, in any language,
   assert.equal(observe(`<main>${user}${answer("part")}</main><button data-testid="stop-button">x</button>`).phase, "running");
 });
 
+test("only a visible copy action of this answer counts, and a turn error beats it", () => {
+  const feedback = `<div data-turn-key="t"><div class="turn-action-controls"><button>Feedback</button></div></div>`;
+  assert.equal(observe(`<main>${user}${answer("part")}${feedback}</main>${composer}`).phase, "unknown");
+  const hidden = `<button data-testid="copy-turn-action-button" style="display:none">c</button>`;
+  assert.equal(observe(`<main>${user}${answer("part")}${hidden}</main>${composer}`).phase, "unknown");
+  const error = observe(`<main>${user}${answer("partial")}${copy}<button data-testid="regenerate-thread-error-button">r</button></main>${composer}`);
+  assert.deepEqual([error.phase, error.reason, error.result], ["failed", "response_error", undefined]);
+});
+
+test("a limit notice keeps the observed marker and conversation URL", () => {
+  const seen = observe(`<div role="dialog">Too many requests</div><main>${user}${answer("part")}</main>${composer}`);
+  assert.deepEqual([seen.phase, seen.reason, seen.markerObserved, seen.assistantProgress, seen.chatUrl],
+    ["limited", "rate_limited", true, true, conversation]);
+  const login = observe(`<button>Log in</button><main>${user}</main>`);
+  assert.deepEqual([login.phase, login.reason, login.markerObserved], ["blocked", "login", true]);
+});
+
 test("limits and blockers are told apart by reason", () => {
   const cases = [
     [`<div role="dialog">Too many requests. You're making requests too quickly.<button>Got it</button></div>`, "limited", "rate_limited"],

@@ -21,8 +21,9 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap }) {
   const expired = notice(/your session has expired|你的工作階段已過期|您的工作階段已過期|你的会话已过期|您的会话已过期|세션이 만료되었습니다/i);
   const limited = notice(/too many requests|making requests too quickly|temporarily limited access|太多要求|太多请求|リクエストが多すぎます|요청이 너무 많습니다|요청을 너무 빠르게|너무 많은 요청/i);
   const reason = login ? "login" : challenge ? "cloudflare" : expired ? "session_expired" : approval ? "approval" : undefined;
-  if (reason) return { phase: "blocked", reason, ready: false, clicked: false };
-  if (limited) return { phase: "limited", reason: "rate_limited", ready: false, clicked: false };
+  const gate = reason ? { phase: "blocked", reason } : limited ? { phase: "limited", reason: "rate_limited" } : null;
+  // Observation still reports the marker and URL below; every other action stops here.
+  if (gate && action !== "observe") return { ...gate, ready: false, clicked: false };
   const user = '[data-message-author-role="user"],[data-chatgpt-search-unit-key$=":user"],[data-user-message-bubble]';
   const assistant = '[data-message-author-role="assistant"],[data-chatgpt-search-unit-key$=":assistant"]';
   const turns = [...document.querySelectorAll(user)].filter(node => visible(node) && !node.parentElement?.closest(user));
@@ -40,8 +41,10 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap }) {
   const stops = controls.filter(node => enabled(node) && (node.getAttribute("data-testid") === "stop-button" || !!node.querySelector(stopGlyph)
     || /^(stop (generating|response)|응답 중지|응답 생성 중지)$/i.test(label(node))));
   // A copy action after the bound answer marks it finished, in any language. The labels stay a fallback.
-  const copies = [...document.querySelectorAll('button[data-testid="copy-turn-action-button"],[data-turn-key] .turn-action-controls button')]
-    .filter(node => !!response && (response.contains(node) || after(response, node)) && belongs(node));
+  const turn = response?.closest('[data-turn-key],[data-testid^="conversation-turn-"]');
+  const copies = [...document.querySelectorAll('button[data-testid="copy-turn-action-button"]')]
+    .filter(node => !!response && visible(node) && enabled(node) && (response.contains(node) || after(response, node)) && belongs(node)
+      && (!turn || turn.contains(node)));
   const completion = copies.length > 0 || controls.some(node => belongs(node) && /^(regenerate response|read aloud|응답 다시 생성|소리 내어 읽기)$/i.test(label(node)));
   const stopped = controls.some(node => belongs(node) && /^(thought stopped|response stopped|생각 중지됨|응답이 중지됨)$/i.test(label(node)));
   const banners = [...document.querySelectorAll('[role="alert"],[role="status"]')].filter(node => visible(node) && !node.closest(`${user},${assistant}`));
@@ -54,11 +57,16 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap }) {
   const region = composer?.closest('form,[data-testid="composer"],[data-composer-body],[class*="ComposerLayoutBody-"]') ?? composer?.parentElement;
   const loadFailed = !composer && [...document.querySelectorAll('main p,main div,[role="alert"]')].some(node => visible(node) && /^(unable to load (this ChatGPT )?conversation|이 ChatGPT 대화를 불러올 수 없습니다)[.!]?$/i.test(normalize(node.textContent)));
   let phase = loadFailed ? "load_failed" : disconnected ? "disconnected" : !matched ? "unknown" : stopped || (matched !== last && !completion) ? "stopped"
-    : matched === last && stops.length ? "running" : completion && result ? "complete" : failed ? "failed" : "unknown";
+    : matched === last && stops.length ? "running" : failed ? "failed" : completion && result ? "complete" : "unknown";
   let issue = phase === "failed" ? "response_error" : undefined;
   if ((phase === "unknown" || phase === "failed") && (tooLong || warning)) {
     phase = "failed";
     issue = tooLong ? "message_too_long" : "warning";
+  }
+  // A finished answer stays complete; the service still starts the cooldown from the reason.
+  if (gate) {
+    if (phase !== "complete") phase = gate.phase;
+    issue = gate.reason;
   }
   if (action === "observe") return {
     phase, ...(issue ? { reason: issue } : {}), markerObserved: !!matched, assistantProgress: !!result || phase === "running",

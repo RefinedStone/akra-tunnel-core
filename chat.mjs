@@ -47,10 +47,10 @@ export class ChatSessionService {
     return cooldownMs > 0 ? { host: true, reason: "chat_rate_limited", cooldownMs } : { host: true };
   }
 
-  #noteLimit(phase) {
+  #noteLimit({ phase, reason }) {
     if (phase === "complete") this.#limits = 0;
     // A limit seen while still cooling is the same episode; it never extends the wait.
-    if (phase !== "limited" || this.#clock.now() < this.#coolUntil) return;
+    if ((phase !== "limited" && reason !== "rate_limited") || this.#clock.now() < this.#coolUntil) return;
     this.#coolUntil = this.#clock.now() + cooldownSteps[Math.min(this.#limits, cooldownSteps.length - 1)];
     this.#limits++;
   }
@@ -116,8 +116,9 @@ export class ChatSessionService {
       try {
         page = await this.#pageFor(requestId);
         this.#assertActive(page);
-        // A full load costs dozens of backend requests; stay when already on the target page.
-        if (await page.url() !== startUrl) await page.load(startUrl);
+        // A full load costs dozens of backend requests; stay when already in the conversation.
+        // New and temporary jobs always load, so earlier turns never block the bootstrap.
+        if (mode !== "continue" || await page.url() !== startUrl) await page.load(startUrl);
         const deadline = this.#clock.now() + this.#readyMs;
         let ready;
         do {
@@ -132,7 +133,7 @@ export class ChatSessionService {
           record.phase = ready.phase ?? "unknown";
           if (ready.reason) record.reason = ready.reason;
           if (["blocked", "limited", "load_failed"].includes(record.phase)) record.evidence = "dom";
-          this.#noteLimit(record.phase);
+          this.#noteLimit(record);
         } else {
           this.#assertActive(page);
           await page.insertText(draft);
@@ -145,7 +146,7 @@ export class ChatSessionService {
           if (sent.clicked !== true && sent.phase) {
             record.phase = sent.phase;
             if (sent.reason) record.reason = sent.reason;
-            this.#noteLimit(sent.phase);
+            this.#noteLimit(sent);
           }
         }
       } catch {
@@ -176,11 +177,21 @@ export class ChatSessionService {
     return page.evaluate(chatDom, { action: "observe", marker: record.marker, expectedUrl: url });
   }
 
+  // Complete only when a second look after the settle time shows the same finished answer.
+  async #settle(page, record, first) {
+    if (first.phase !== "complete" || !this.#settleMs) return first;
+    await this.#clock.sleep(this.#settleMs);
+    const next = await this.#sample(page, record, false).catch(() => ({ phase: "load_failed" }));
+    if (next.phase !== "complete" || next.result === first.result) return next;
+    const { result: _changed, ...changed } = next;
+    return { ...changed, phase: "running" };
+  }
+
   async #observe(page, record, save, recover) {
     const apply = observation => {
       record.phase = observation.phase;
       record.reason = observation.reason;
-      this.#noteLimit(observation.phase);
+      this.#noteLimit(observation);
       record.evidence = observation.markerObserved || ["blocked", "limited"].includes(observation.phase) ? "dom" : "none";
       if (observation.markerObserved) {
         record.delivery = observation.assistantProgress || record.delivery === "progress_observed" ? "progress_observed" : "message_observed";
@@ -189,17 +200,7 @@ export class ChatSessionService {
       if (observation.result) record.result = observation.result;
       if (observation.phase === "complete") record.recovery = "none";
     };
-    let current = await this.#sample(page, record, true).catch(() => ({ phase: "load_failed" }));
-    if (current.phase === "complete" && this.#settleMs) {
-      // Complete only when a second look after the settle time shows the same finished answer.
-      const first = current;
-      await this.#clock.sleep(this.#settleMs);
-      current = await this.#sample(page, record, false).catch(() => ({ phase: "load_failed" }));
-      if (current.phase === "complete" && current.result !== first.result) {
-        const { result: _changed, ...changed } = current;
-        current = { ...changed, phase: "running" };
-      }
-    }
+    let current = await this.#settle(page, record, await this.#sample(page, record, true).catch(() => ({ phase: "load_failed" })));
     apply(current);
     if (recover && ["load_failed", "disconnected"].includes(current.phase)) {
       if (!record.chatUrl || record.resumes >= record.maxResumes) record.recovery = "exhausted";
@@ -210,7 +211,7 @@ export class ChatSessionService {
         try {
           this.#assertActive(page);
           await page.load(record.chatUrl);
-          current = await this.#sample(page, record, false);
+          current = await this.#settle(page, record, await this.#sample(page, record, false));
         } catch { current = { phase: "load_failed" }; }
         apply(current);
         record.recovery = ["load_failed", "disconnected"].includes(current.phase)
