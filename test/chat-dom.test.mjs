@@ -50,6 +50,10 @@ test("the answer leaves out screen-reader-only headings, by class or by clipped 
     assert.doesNotMatch(done.result, /ChatGPT|heading/, name);
     assert.match(done.result, /^visible line\s*const x = 1;\s*item one\s*item two$/, name);
   }
+  // Inside a line the hidden node leaves no break; an undrawn node leaves no text; blocks stay on their own lines.
+  const inline = `<div class="markdown"><p>Hello <span class="sr-only">note</span><code>world</code>.</p><p style="display:none">gone</p><p>next</p></div>`;
+  const done = observe(`<main>${user}<div data-message-author-role="assistant">${inline}</div>${copy}</main>${composer}`);
+  assert.equal(done.result, "Hello world.\nnext");
 });
 
 test("only a visible copy action of this answer counts, and a turn error beats it", () => {
