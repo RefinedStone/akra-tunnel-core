@@ -27,7 +27,7 @@ const cooldownSteps = [5 * 60_000, 15 * 60_000, 30 * 60_000];
 // Time for the handoff card to close after "Stay in Chat".
 const handoffMs = 1_000;
 // Card text goes only to the caller that observes it; the job file keeps the card id.
-const withApproval = (observation, live) => live?.approval && observation.phase === "blocked" ? { ...observation, approval: live.approval } : observation;
+const withApproval = (observation, live) => live?.approval && observation.phase === "blocked" && observation.reason === "approval" ? { ...observation, approval: live.approval } : observation;
 const systemClock = { now: () => Date.now(), sleep: ms => delay(ms) };
 // Keep each card's first decision window and click journal even when the renderer
 // loses a sample, briefly removes a card, or shows another card before this one.
