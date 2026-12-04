@@ -145,8 +145,10 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
     if (composer.value !== undefined) return composer.value;
     const content = chip ? draftRange()?.cloneContents() : composer;
     if (!content) return null;
-    return [...content.childNodes].every(node => ["P", "DIV"].includes(node.nodeName))
-      ? [...content.childNodes].map(read).join("\n") : read(content);
+    // Native editing can leave empty text nodes between paragraphs. They are not extra lines.
+    const children = [...content.childNodes].filter(node => node.nodeType !== Node.TEXT_NODE || node.data !== "");
+    return children.every(node => ["P", "DIV"].includes(node.nodeName))
+      ? children.map(read).join("\n") : read(content);
   };
   const preparedText = chip ? "\n" + draft : draft;
   if (action === "prepare") {
