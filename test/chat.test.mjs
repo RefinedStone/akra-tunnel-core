@@ -540,3 +540,33 @@ for (const trigger of ["mouseMoved", "mousePressed"]) {
     });
   }
 }
+
+test("G2 evidence journals a single send and a fresh lease observation, including duplicate markers", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease);
+  const snapshot = async () => {
+    const directory = path.join(f.home, "chat-jobs-v1");
+    const file = (await readdir(directory)).find(name => name.endsWith(".json"));
+    return JSON.parse(await readFile(path.join(directory, file), "utf8"));
+  };
+  await host.submit(request);
+  await host.submit(request);
+  assert.equal((await snapshot()).sendAttempts, 1);
+  f.sample({ phase: "running", markerObserved: true, markerCount: 1, chatUrl: conversation });
+  await host.observe("job");
+  const before = await snapshot();
+  assert.equal(before.markerCount, 1);
+  assert.equal(before.observationCount, 1);
+  assert.deepEqual(before.approvalHistory, []);
+  await f.lease.release();
+  const next = await acquireHostLease(f.home);
+  const restarted = f.make(next);
+  f.sample({ phase: "complete", markerObserved: true, markerCount: 2, result: "answer", chatUrl: conversation });
+  await restarted.observe("job");
+  const after = await snapshot();
+  assert.equal(after.sendAttempts, 1);
+  assert.equal(after.markerCount, 2);
+  assert.ok(after.observedGeneration > before.observedGeneration);
+  assert.equal(f.clicks, 1);
+  await next.release();
+});

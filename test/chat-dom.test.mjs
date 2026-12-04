@@ -274,3 +274,9 @@ test("prepare keeps the confirmed connector chip and puts the draft on its own l
   assert.deepEqual([other.result.reason, other.commands, other.clicks], ["connector_unconfirmed", [], 0]);
   assert.equal(prepare(draft, { body }).result.point, undefined);
 });
+
+test("G2 counts visible matching user markers without counting nested selectors twice", () => {
+  const result = observe(`<main>${user}${user}${answer("answer")}${copy}</main>${composer}`);
+  assert.equal(result.markerCount, 2);
+  assert.equal(observe(`<main>${user}${answer("answer")}${copy}</main>${composer}`).markerCount, 1);
+});

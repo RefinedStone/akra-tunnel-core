@@ -45,7 +45,7 @@ export async function acquireHostLease(home) {
     catch (error) { if (error.code === "EEXIST") return null; throw error; }
     await syncDirectory(directory);
   } finally { await rm(pending, { force: true }); }
-  const state = { home: canonical, active: true, queue: Promise.resolve() };
+  const state = { home: canonical, active: true, generation: next, queue: Promise.resolve() };
   let releasing;
   const lease = Object.freeze({
     get active() { return state.active; },
