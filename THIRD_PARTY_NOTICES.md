@@ -32,9 +32,13 @@ The `chat` completion and notice detection in `chat-dom.mjs` ports ideas from th
 
 The `chat` tool approval card handling in `chat-dom.mjs` and `chat.mjs` ports ideas from `resolveChatGptToolConfirmation`, `throwIfChatGptToolApprovalRequired` and `tests/tool-approval-dom.test.ts`: the "Allow ChatGPT to use <app>?" question in a `role="alert"`, the anchored Allow once / Allow match that excludes Always allow, the unique Allow and Deny buttons, the wait for Stop to disappear before a click, and the exclusion of answers, user messages, hidden cards and old turns. No code is copied verbatim.
 
+The `chat` trusted send in `chat-dom.mjs` ports the composer input from the same commit: the whole composer is selected and replaced with the page's plain-text `execCommand("insertText")` instead of CDP `Input.insertText`, the text is read back and compared exactly, and a rejected draft is cleared.
+
 ## steipete/oracle
 
 The `chat` Chat/Work mode detection and the Cloudflare challenge and page warning wording in `chat-dom.mjs` port ideas from oracle's `ensureChatMode`, Cloudflare verdict and `uiWarnings`. No code is copied verbatim; Akra detects the mode only and does not click.
+
+The `chat` trusted send in `chat.mjs` ports oracle's trusted click: one `mouseMoved`, `mousePressed`, `mouseReleased` sequence through CDP `Input.dispatchMouseEvent` at the center of the one confirmed button. It is never repeated.
 
 - Source: https://github.com/steipete/oracle
 - Inspected commit: `370a0a93da640ad08fc1b9f63dc3d74e1979915b`
