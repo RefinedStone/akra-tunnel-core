@@ -37,6 +37,7 @@ export type ChatPhase = "running" | "complete" | "stopped" | "failed" | "disconn
 /** Why a job is `blocked`, `limited` or `failed`, when the page showed a known cause. */
 export type ChatReason =
   | "login" | "cloudflare" | "session_expired" | "approval" | "work_mode"
+  | "chat_work_handoff" | "chat_work_handoff_stalled"
   | "rate_limited" | "cooldown"
   | "message_too_long" | "response_error" | "warning";
 export type ChatDelivery = "not_sent" | "sending" | "host_acknowledged" | "message_observed" | "progress_observed" | "send_uncertain";

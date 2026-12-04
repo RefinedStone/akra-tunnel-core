@@ -17,6 +17,8 @@ const publicObservation = ({ requestId, delivery, phase, reason, evidence, recov
   ({ requestId, delivery, phase, ...(reason ? { reason } : {}), evidence, recovery, resumes, ...(chatUrl ? { chatUrl } : {}) });
 // Account cooldown after a rate limit: 5, 15, then 30 minutes until a response completes.
 const cooldownSteps = [5 * 60_000, 15 * 60_000, 30 * 60_000];
+// Time for the handoff card to close after "Stay in Chat".
+const handoffMs = 1_000;
 const systemClock = { now: () => Date.now(), sleep: ms => delay(ms) };
 
 export class ChatSessionService {
@@ -204,6 +206,7 @@ export class ChatSessionService {
       if (observation.phase === "complete") record.recovery = "none";
     };
     let current = await this.#settle(page, record, await this.#sample(page, record, true).catch(() => ({ phase: "load_failed" })));
+    if (recover) current = await this.#stayInChat(page, record, save, current);
     apply(current);
     if (recover && ["load_failed", "disconnected"].includes(current.phase)) {
       if (!record.chatUrl || record.resumes >= record.maxResumes) record.recovery = "exhausted";
@@ -222,6 +225,27 @@ export class ChatSessionService {
       }
     }
     await save(record);
+  }
+
+  // "Stay in Chat" is clicked at most once per request, with trusted CDP mouse input and never
+  // a key. It counts only when the card is gone and the page is still in Chat mode.
+  async #stayInChat(page, record, save, current) {
+    if (current.phase !== "blocked" || current.reason !== "chat_work_handoff" || !current.stay || !page.cdp || record.stayClicked) return current;
+    const { stay, ...blocked } = current;
+    // The durable write must precede the click, never the other way round.
+    record.stayClicked = true;
+    await save(record);
+    try {
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        this.#assertActive(page);
+        await page.cdp.sendCommand("Input.dispatchMouseEvent", { type, x: stay.x, y: stay.y, button: "left", clickCount: 1 });
+      }
+      await this.#clock.sleep(handoffMs);
+      const url = await page.url();
+      const mode = await page.evaluate(chatDom, { action: "chat_mode", marker: record.marker, expectedUrl: url });
+      if (mode.ready === true) return await this.#sample(page, record, false);
+    } catch {}
+    return blocked;
   }
 
   observe(requestId) {
