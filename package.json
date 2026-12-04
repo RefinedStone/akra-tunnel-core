@@ -55,6 +55,7 @@
     "typecheck": "tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext chat.d.ts tunnel.d.ts protocol.d.mts activity.d.mts"
   },
   "devDependencies": {
+    "jsdom": "29.1.1",
     "typescript": "5.9.3"
   }
 }

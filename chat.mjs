@@ -13,25 +13,46 @@ const digest = value => createHash("sha256").update(value).digest("hex");
 const checkId = id => {
   if (typeof id !== "string" || !id.trim() || id.length > 256) throw new Error("CHAT_REQUEST_ID_INVALID");
 };
-const publicObservation = ({ requestId, delivery, phase, evidence, recovery, resumes, chatUrl }) =>
-  ({ requestId, delivery, phase, evidence, recovery, resumes, ...(chatUrl ? { chatUrl } : {}) });
+const publicObservation = ({ requestId, delivery, phase, reason, evidence, recovery, resumes, chatUrl }) =>
+  ({ requestId, delivery, phase, ...(reason ? { reason } : {}), evidence, recovery, resumes, ...(chatUrl ? { chatUrl } : {}) });
+// Account cooldown after a rate limit: 5, 15, then 30 minutes until a response completes.
+const cooldownSteps = [5 * 60_000, 15 * 60_000, 30 * 60_000];
+const systemClock = { now: () => Date.now(), sleep: ms => delay(ms) };
 
 export class ChatSessionService {
   #home;
   #state;
   #pageFor;
   #readyMs;
+  #settleMs;
+  #clock;
+  // shortcut: cooldown lives in memory only, so a host restart forgets it; persist it beside chat-jobs-v1 if restarts hit limits.
+  #limits = 0;
+  #coolUntil = 0;
 
-  constructor({ home, lease, pageFor, readinessMs = 10_000 }) {
+  constructor({ home, lease, pageFor, readinessMs = 10_000, settleMs = 2_000, clock = systemClock }) {
     this.#home = home;
     this.#state = leaseState(lease);
     this.#pageFor = pageFor;
     if (!Number.isFinite(readinessMs) || readinessMs < 0 || readinessMs > 60_000) throw new Error("CHAT_READINESS_INVALID");
+    if (!Number.isFinite(settleMs) || settleMs < 0 || settleMs > 60_000) throw new Error("CHAT_SETTLE_INVALID");
     this.#readyMs = readinessMs;
+    this.#settleMs = settleMs;
+    this.#clock = clock;
   }
 
   status() {
-    return this.#state?.active ? { host: true } : { host: false, reason: "chat_host_busy" };
+    if (!this.#state?.active) return { host: false, reason: "chat_host_busy" };
+    const cooldownMs = this.#coolUntil - this.#clock.now();
+    return cooldownMs > 0 ? { host: true, reason: "chat_rate_limited", cooldownMs } : { host: true };
+  }
+
+  #noteLimit(phase) {
+    if (phase === "complete") this.#limits = 0;
+    // A limit seen while still cooling is the same episode; it never extends the wait.
+    if (phase !== "limited" || this.#clock.now() < this.#coolUntil) return;
+    this.#coolUntil = this.#clock.now() + cooldownSteps[Math.min(this.#limits, cooldownSteps.length - 1)];
+    this.#limits++;
   }
 
   #run(id, operation) {
@@ -82,6 +103,9 @@ export class ChatSessionService {
         if (existing.fingerprint !== fingerprint) throw new Error("CHAT_REQUEST_CONFLICT");
         return publicObservation(await this.#settleUncertain(existing, save));
       }
+      // Not persisted: the same request ID may be submitted again after the cooldown.
+      if (this.status().cooldownMs) return publicObservation({ requestId, delivery: "not_sent", phase: "limited", reason: "cooldown",
+        evidence: "none", recovery: "none", resumes: 0, chatUrl });
       const record = { requestId, fingerprint, mode, marker: "[akra-chat:" + randomUUID() + "]", delivery: "not_sent",
         phase: "unknown", evidence: "none", recovery: "none", resumes: 0, maxResumes, chatUrl };
       // Reserve the ID before any page operation. A later submit never injects
@@ -92,20 +116,23 @@ export class ChatSessionService {
       try {
         page = await this.#pageFor(requestId);
         this.#assertActive(page);
-        await page.load(startUrl);
-        const deadline = Date.now() + this.#readyMs;
+        // A full load costs dozens of backend requests; stay when already on the target page.
+        if (await page.url() !== startUrl) await page.load(startUrl);
+        const deadline = this.#clock.now() + this.#readyMs;
         let ready;
         do {
           this.#assertActive(page);
           await page.focus();
           this.#assertActive(page);
           ready = await page.evaluate(chatDom, { action: "focus", marker: record.marker, expectedUrl: startUrl, bootstrap: mode !== "continue" });
-          if (ready.ready || ready.phase === "blocked" || Date.now() >= deadline) break;
-          await delay(Math.min(200, Math.max(0, deadline - Date.now())));
+          if (ready.ready || ["blocked", "limited"].includes(ready.phase) || this.#clock.now() >= deadline) break;
+          await this.#clock.sleep(Math.min(200, Math.max(0, deadline - this.#clock.now())));
         } while (true);
         if (!ready.ready) {
           record.phase = ready.phase ?? "unknown";
-          if (record.phase === "blocked" || record.phase === "load_failed") record.evidence = "dom";
+          if (ready.reason) record.reason = ready.reason;
+          if (["blocked", "limited", "load_failed"].includes(record.phase)) record.evidence = "dom";
+          this.#noteLimit(record.phase);
         } else {
           this.#assertActive(page);
           await page.insertText(draft);
@@ -115,6 +142,11 @@ export class ChatSessionService {
           this.#assertActive(page);
           const sent = await page.evaluate(chatDom, { action: "send", marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue" });
           record.delivery = sent.clicked === true ? "host_acknowledged" : sent.clicked === false ? "not_sent" : "send_uncertain";
+          if (sent.clicked !== true && sent.phase) {
+            record.phase = sent.phase;
+            if (sent.reason) record.reason = sent.reason;
+            this.#noteLimit(sent.phase);
+          }
         }
       } catch {
         if (record.delivery === "sending") record.delivery = "send_uncertain";
@@ -147,7 +179,9 @@ export class ChatSessionService {
   async #observe(page, record, save, recover) {
     const apply = observation => {
       record.phase = observation.phase;
-      record.evidence = observation.markerObserved || observation.phase === "blocked" ? "dom" : "none";
+      record.reason = observation.reason;
+      this.#noteLimit(observation.phase);
+      record.evidence = observation.markerObserved || ["blocked", "limited"].includes(observation.phase) ? "dom" : "none";
       if (observation.markerObserved) {
         record.delivery = observation.assistantProgress || record.delivery === "progress_observed" ? "progress_observed" : "message_observed";
         if (record.mode !== "temporary" && conversationUrl(observation.chatUrl)) record.chatUrl = observation.chatUrl;
@@ -156,6 +190,16 @@ export class ChatSessionService {
       if (observation.phase === "complete") record.recovery = "none";
     };
     let current = await this.#sample(page, record, true).catch(() => ({ phase: "load_failed" }));
+    if (current.phase === "complete" && this.#settleMs) {
+      // Complete only when a second look after the settle time shows the same finished answer.
+      const first = current;
+      await this.#clock.sleep(this.#settleMs);
+      current = await this.#sample(page, record, false).catch(() => ({ phase: "load_failed" }));
+      if (current.phase === "complete" && current.result !== first.result) {
+        const { result: _changed, ...changed } = current;
+        current = { ...changed, phase: "running" };
+      }
+    }
     apply(current);
     if (recover && ["load_failed", "disconnected"].includes(current.phase)) {
       if (!record.chatUrl || record.resumes >= record.maxResumes) record.recovery = "exhausted";
