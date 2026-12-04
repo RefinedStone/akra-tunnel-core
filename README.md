@@ -34,3 +34,9 @@ npm install "git+https://github.com/RefinedStone/akra-tunnel-core.git#<full-comm
 ```
 
 For a portable tarball, run `npm pack --ignore-scripts` in a checkout of that commit and install the tarball by its repository-relative path.
+
+## 여러 frontend의 host 임대
+
+같은 home에서 먼저 임대를 잡은 frontend만 페이지를 조작합니다. 비소유 frontend의 `observe`와 `readResult`는 마지막 원자적 저장 스냅샷을 읽으며 파일을 생성·수정하지 않습니다. `submit`과 `stop`은 `CHAT_HOST_BUSY`로 거절됩니다. `status()`의 이유 코드는 `chat_host_busy`입니다. 소유 프로세스가 비정상 종료하면 다음 임대 획득자가 기존 결과를 이어서 읽습니다. 다른 frontend의 살아 있는 임대는 빼앗지 않습니다.
+
+`test/host-lease.test.mjs`는 실제 Node 프로세스 둘의 동시 획득, 읽기 전용 결과 조회, 소유자 강제 종료 뒤 재선출을 검증합니다. Verify workflow의 Linux·Windows·macOS matrix에서 동일 시험을 실행합니다.
