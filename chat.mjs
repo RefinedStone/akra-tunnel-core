@@ -387,34 +387,58 @@ export class ChatSessionService {
   async #stayInChat(page, record, save, current) {
     if (current.phase !== "blocked" || current.reason !== "chat_work_handoff" || !current.stay || !page.cdp || record.stayClicked) return current;
     const { stay: _previousTarget, ...blocked } = current;
+    let journaled = false, pressAttempted = false;
+    const reject = async () => {
+      // Before a press is attempted, a failed revalidation proves no click began.
+      // After dispatch starts, keep the journal even when its reply is lost.
+      if (journaled && !pressAttempted) {
+        delete record.stayClicked;
+        journaled = false;
+        await save(record);
+      }
+      return blocked;
+    };
     try {
       const cdp = page.cdp;
       const observedUrl = await page.url();
       if (current.chatUrl && current.chatUrl !== observedUrl) return blocked;
       this.#assertActive(page);
-      // An attachment failure proves that no mouse dispatch started, so it must not
-      // consume the one permitted click. Attach before journaling the attempt.
+      // An attachment failure must not consume the one permitted click.
       if (!cdp.isAttached()) await cdp.attach("1.3");
-      if (!cdp.isAttached() || await page.url() !== observedUrl) return blocked;
-      this.#assertActive(page);
-      const confirmed = await this.#sample(page, record, false);
+      if (!cdp.isAttached()) return blocked;
+      const readTarget = async () => {
+        this.#assertActive(page);
+        if (await page.url() !== observedUrl) return null;
+        const seen = await page.evaluate(chatDom, { action: "observe", marker: record.marker, expectedUrl: observedUrl });
+        this.#assertActive(page);
+        return seen;
+      };
+      const confirmed = await readTarget();
+      if (!confirmed) return blocked;
       if (confirmed.phase !== "blocked" || confirmed.reason !== "chat_work_handoff" || !confirmed.stay) {
         return await this.#settle(page, record, confirmed);
       }
-      const { stay } = confirmed;
+      const { stay, handoffId } = confirmed;
+      if (!handoffId) return blocked;
+      const sameTarget = seen => seen?.phase === "blocked" && seen.reason === "chat_work_handoff"
+        && seen.handoffId === handoffId && seen.stay?.x === stay.x && seen.stay?.y === stay.y;
       // The durable write must precede the first mouse dispatch.
       record.stayClicked = true;
+      journaled = true;
       await save(record);
       for (const type of ["mousePressed", "mouseReleased"]) {
+        // Saving and CDP calls yield to the renderer. URL alone cannot detect a
+        // redrawn/reused button, so bind every dispatch to its identity and point.
+        if (!sameTarget(await readTarget())) return await reject();
         this.#assertActive(page);
-        if (await page.url() !== observedUrl) return blocked;
+        if (type === "mousePressed") pressAttempted = true;
         await cdp.sendCommand("Input.dispatchMouseEvent", { type, x: stay.x, y: stay.y, button: "left", clickCount: 1 });
       }
       await this.#clock.sleep(handoffMs);
       const url = await page.url();
       const mode = await page.evaluate(chatDom, { action: "chat_mode", marker: record.marker, expectedUrl: url });
       if (mode.ready === true) return await this.#settle(page, record, await this.#sample(page, record, false));
-    } catch {}
+    } catch { return await reject(); }
     return blocked;
   }
 

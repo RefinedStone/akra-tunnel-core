@@ -14,7 +14,7 @@ async function fixture(t, { attached = false } = {}) {
   t.after(async () => { await lease.release(); await rm(home, { recursive: true, force: true }); });
   let url = "about:blank";
   let sample = { phase: "blocked", reason: "chat_work_handoff", markerObserved: true,
-    assistantProgress: true, chatUrl: conversation, stay: { x: 10, y: 20 } };
+    assistantProgress: true, chatUrl: conversation, handoffId: "synthetic-handoff", stay: { x: 10, y: 20 } };
   let afterClick = { phase: "unknown", markerObserved: true, chatUrl: conversation };
   let onSleep = () => {}, attachFailure = false, dispatchFailure = false, sampleFailure = false;
   const calls = [], sleeps = [];
