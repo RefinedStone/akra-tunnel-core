@@ -38,6 +38,16 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
       const hint = !!work?.querySelector("kbd") || /[⏎↵↩]|\b(return|enter)\b/i.test(work?.textContent ?? "");
       return pair.length === 2 && work && (/\d/.test(button.textContent) || hint) ? button : null;
     }).find(Boolean);
+  // A renderer redraw can reuse the same coordinate for a different action.
+  // Keep a target identity separate from its point so each mouse dispatch can revalidate it.
+  let handoffId;
+  if (handoff) {
+    handoffId = handoff.getAttribute("data-akra-handoff");
+    if (!handoffId) {
+      handoffId = crypto.randomUUID();
+      handoff.setAttribute("data-akra-handoff", handoffId);
+    }
+  }
   // A mouse click lands on Stay only when Stay itself is the top element at its centre.
   const box = handoff && visible(handoff) ? handoff.getBoundingClientRect() : null;
   const stayAt = box ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : null;
@@ -93,7 +103,7 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
   }
   if (action === "observe") return {
     phase, ...(issue ? { reason: issue } : {}), markerObserved: !!matched, assistantProgress: !!result || phase === "running",
-    ...(phase === "complete" ? { result } : {}), ...(issue === "chat_work_handoff" && stay ? { stay } : {}),
+    ...(phase === "complete" ? { result } : {}), ...(issue === "chat_work_handoff" && stay ? { stay, handoffId } : {}),
     ...(matched && /^\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(location.pathname) ? { chatUrl: location.origin + location.pathname } : {}),
   };
   if (action === "stop") {
