@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { JSDOM } from "jsdom";
+import { chatDom } from "../chat-dom.mjs";
 import { acquireHostLease, ChatSessionService } from "../chat.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -259,6 +261,97 @@ test("a Work conversation is refused with its reason and nothing is sent", async
   const refused = await f.make(f.lease).submit({ ...request, session: { mode: "continue", chatUrl: conversation } });
   assert.deepEqual([refused.delivery, refused.phase, refused.reason, refused.evidence], ["not_sent", "blocked", "work_mode", "dom"]);
   assert.equal(f.clicks, 0);
+});
+
+// A jsdom page that runs the real chatDom. No real page, account or model turn is used.
+// Stay sits at x 100 and Continue in Work at x 300, so a click lands on what its point hits.
+async function handoffPage(t, { cdp = true, closes = true, url = "https://chatgpt.com/", card = false } = {}) {
+  const counts = { stay: 0, work: 0, keys: 0, inserts: 0, mouse: 0 };
+  const handoff = `<div data-testid="handoff"><button id="stay">Chat에 머무르기 24</button><button id="work">Work에서 계속하기 <kbd>⏎</kbd></button></div>`;
+  const { window } = new JSDOM(`<!doctype html><body><main>${card ? handoff : ""}</main>`
+    + `<form><div id="prompt-textarea" contenteditable="true"></div><button type="button" data-testid="send-button">s</button></form></body>`, { url });
+  t.after(() => window.close());
+  const document = window.document;
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    return { width: 10, height: 10, top: 0, left: { stay: 100, work: 300 }[this.id] ?? 0 };
+  };
+  document.elementFromPoint = x => (x >= 300 && x < 310 ? document.querySelector("#work") : x >= 100 && x < 110 ? document.querySelector("#stay") : x >= 0 && x < 10 ? document.querySelector('[data-testid="send-button"]') : null) ?? document.body;
+  const composer = document.querySelector("#prompt-textarea");
+  document.execCommand = (command, _ui, text) => { composer.textContent = command === "insertText" ? text : ""; return true; };
+  // Sending shows the turn and then the handoff card, as after a connector request.
+  document.querySelector('[data-testid="send-button"]').addEventListener("click", () => {
+    window.history.pushState({}, "", "/c/00000000-0000-4000-8000-000000000001");
+    const turn = document.createElement("div");
+    turn.setAttribute("data-message-author-role", "user");
+    turn.textContent = composer.textContent;
+    composer.textContent = "";
+    document.querySelector("main").replaceChildren(turn);
+    document.querySelector("main").insertAdjacentHTML("beforeend", handoff);
+  });
+  const page = {
+    url: () => window.location.href,
+    load: async () => {},
+    focus: () => {},
+    insertText: text => { counts.inserts++; composer.textContent = text; },
+    async evaluate(fn, args) {
+      const globals = { document, location: window.location, getComputedStyle: window.getComputedStyle, Node: window.Node };
+      const saved = Object.fromEntries(Object.keys(globals).map(key => [key, globalThis[key]]));
+      Object.assign(globalThis, globals);
+      try { return fn(args); } finally { Object.assign(globalThis, saved); }
+    },
+  };
+  if (cdp) page.cdp = { attach() {}, isAttached: () => true, on() {}, async sendCommand(method, params) {
+    if (method === "Input.dispatchKeyEvent" || method === "Input.insertText") counts.keys++;
+    if (method !== "Input.dispatchMouseEvent") return {};
+    counts.mouse++;
+    if (params.type !== "mouseReleased") return {};
+    const target = document.elementFromPoint(params.x, params.y);
+    if (target.getAttribute("data-testid") === "send-button") target.click();
+    if (target.id === "work") counts.work++;
+    if (target.id === "stay") {
+      counts.stay++;
+      if (closes) document.querySelector('[data-testid="handoff"]').remove();
+    }
+    return {};
+  } };
+  const home = await mkdtemp(path.join(os.tmpdir(), "akra-core-"));
+  t.after(() => rm(home, { force: true, recursive: true }));
+  const lease = await acquireHostLease(home);
+  const host = new ChatSessionService({ home, lease, pageFor: () => page, readinessMs: 0, clock: { now: () => 0, sleep: async () => {} } });
+  return { host, counts };
+}
+
+test("the handoff card gets one trusted Stay click and the job goes on in Chat", async t => {
+  const { host, counts } = await handoffPage(t);
+  assert.equal((await host.submit(request)).delivery, "host_acknowledged");
+  const observed = await host.observe("job");
+  assert.deepEqual([observed.phase, observed.reason, observed.chatUrl], ["unknown", undefined, conversation]);
+  assert.deepEqual(counts, { stay: 1, work: 0, keys: 0, inserts: 0, mouse: 5 });
+});
+
+test("a card that stays after the Stay click blocks the job and is never clicked again", async t => {
+  const { host, counts } = await handoffPage(t, { closes: false });
+  await host.submit(request);
+  for (let i = 0; i < 3; i++) {
+    const observed = await host.observe("job");
+    assert.deepEqual([observed.phase, observed.reason], ["blocked", "chat_work_handoff"]);
+  }
+  assert.deepEqual(counts, { stay: 1, work: 0, keys: 0, inserts: 0, mouse: 5 });
+});
+
+test("without CDP the handoff card is only reported", async t => {
+  const { host, counts } = await handoffPage(t, { cdp: false });
+  await host.submit(request);
+  const observed = await host.observe("job");
+  assert.deepEqual([observed.phase, observed.reason], ["blocked", "chat_work_handoff"]);
+  assert.deepEqual(counts, { stay: 0, work: 0, keys: 0, inserts: 1, mouse: 0 });
+});
+
+test("a visible handoff card stops every input before the draft is typed", async t => {
+  const { host, counts } = await handoffPage(t, { url: conversation, card: true });
+  const refused = await host.submit({ ...request, session: { mode: "continue", chatUrl: conversation } });
+  assert.deepEqual([refused.delivery, refused.phase, refused.reason], ["not_sent", "blocked", "chat_work_handoff"]);
+  assert.deepEqual(counts, { stay: 0, work: 0, keys: 0, inserts: 0, mouse: 0 });
 });
 
 test("a trusted send inserts in the page and presses the one send point once", async t => {
