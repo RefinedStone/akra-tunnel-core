@@ -3,6 +3,7 @@ import { mkdir, readFile, realpath, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chatDom } from "./chat-dom.mjs";
+import { pickerDom } from "./chat-picker.mjs";
 import { leaseState, syncDirectory, writeSynced } from "./host-lease.mjs";
 import { continuationDom } from "./legacy/continuation-dom.mjs";
 import { selectPlugins } from "./legacy/continuation-input.mjs";
@@ -17,6 +18,10 @@ const checkId = id => {
 };
 const validConnector = value => value === undefined || (typeof value?.name === "string" && typeof value.appId === "string" &&
   /^[\p{L}\p{N}_. -]{1,100}$/u.test(value.name) && /^asdk_app_[a-zA-Z0-9_-]{1,180}$/.test(value.appId));
+// A model is a picker row's model-switcher test id or its 1-based position; an effort is a slider position.
+const validModel = value => value === undefined || (typeof value === "string" && /^(?:model-switcher-[\w.-]{1,100}|position:[1-9]\d?)$/.test(value));
+const validEffort = value => value === undefined || (Number.isSafeInteger(value) && value >= 0 && value <= 10);
+const keyCodes = { ArrowLeft: 37, ArrowRight: 39, Escape: 27 };
 // Selection errors from the shared legacy picker. Other errors keep the existing failure handling.
 const connectorReasons = { PLUGIN_SELECTION_UNAVAILABLE: "connector_not_found", PLUGIN_CONTEXT_MISSING: "connector_unconfirmed",
   DRAFT_CHANGED: "connector_unconfirmed", TARGET_NOT_READY: "connector_unconfirmed" };
@@ -138,16 +143,20 @@ export class ChatSessionService {
     page?.assertActive?.();
   }
 
-  submit({ requestId, session, instruction, maxResumes, connector: input }) {
+  submit({ requestId, session, instruction, maxResumes, connector: input, model, effort }) {
     // Snapshot once: validation, fingerprint, selection and send use the same values.
     const connector = input && typeof input === "object" ? { name: input.name, appId: input.appId } : input;
+    const choice = model !== undefined || effort !== undefined ? { model, effort } : null;
     const mode = session?.mode;
     const chatUrl = mode === "continue" ? session.chatUrl : undefined;
     if (!["new", "temporary", "continue"].includes(mode) || (mode === "continue" && !conversationUrl(chatUrl)) ||
         typeof instruction !== "string" || !instruction.trim() || instruction.length > 250_000 ||
-        !Number.isSafeInteger(maxResumes) || maxResumes < 0 || !validConnector(connector)) throw new Error("CHAT_REQUEST_INVALID");
+        !Number.isSafeInteger(maxResumes) || maxResumes < 0 || !validConnector(connector) ||
+        !validModel(model) || !validEffort(effort)) throw new Error("CHAT_REQUEST_INVALID");
     const startUrl = chatUrl ?? (origin + (mode === "temporary" ? "/?temporary-chat=true" : "/"));
-    const fingerprint = digest(JSON.stringify([mode, chatUrl, instruction, maxResumes, ...(connector ? [connector.appId, connector.name] : [])]));
+    // Without a choice the fingerprint stays as before, so stored requests keep matching.
+    const fingerprint = digest(JSON.stringify([mode, chatUrl, instruction, maxResumes, ...(connector ? [connector.appId, connector.name] : []),
+      ...(choice ? ["model", model ?? null, effort ?? null] : [])]));
     return this.#run(requestId, async (existing, save) => {
       if (existing) {
         if (existing.fingerprint !== fingerprint) throw new Error("CHAT_REQUEST_CONFLICT");
@@ -170,12 +179,15 @@ export class ChatSessionService {
         // New and temporary jobs always load, so earlier turns never block the bootstrap.
         if (mode !== "continue" || await page.url() !== startUrl) await page.load(startUrl);
         const deadline = this.#clock.now() + this.#readyMs;
-        let ready;
-        do {
+        const focus = async () => {
           this.#assertActive(page);
           await page.focus();
           this.#assertActive(page);
-          ready = await page.evaluate(chatDom, { action: "focus", marker: record.marker, expectedUrl: startUrl, bootstrap: mode !== "continue" });
+          return page.evaluate(chatDom, { action: "focus", marker: record.marker, expectedUrl: startUrl, bootstrap: mode !== "continue" });
+        };
+        let ready;
+        do {
+          ready = await focus();
           if (ready.ready || ["blocked", "limited"].includes(ready.phase) || this.#clock.now() >= deadline) break;
           await this.#clock.sleep(Math.min(200, Math.max(0, deadline - this.#clock.now())));
         } while (true);
@@ -184,6 +196,8 @@ export class ChatSessionService {
           if (ready.reason) record.reason = ready.reason;
           if (["blocked", "limited", "load_failed"].includes(record.phase)) record.evidence = "dom";
           this.#noteLimit(record);
+        } else if (choice && (record.reason = await this.#selectModel(page, choice, startUrl, !!connector, focus, record.marker))) {
+          // Nothing is typed before the choice is confirmed, so nothing can be sent.
         } else if (connector && (record.reason = await this.#selectConnector(page, connector, startUrl, record.marker))) {
           // The draft is never inserted, so nothing can be sent.
         } else if (page.cdp) {
@@ -311,6 +325,158 @@ export class ChatSessionService {
       if (!Object.hasOwn(connectorReasons, error.message)) throw error;
       return connectorReasons[error.message];
     }
+  }
+
+  // Picks the model row and effort level with trusted input, confirms both in one read and closes the picker.
+  // Returns a reason when the choice is not confirmed; then nothing is typed or sent.
+  async #selectModel(page, choice, expectedUrl, tools, focus, marker) {
+    if (!page.cdp) return "model_unavailable";
+    const context = { expectedUrl, marker };
+    try {
+      this.#assertActive(page);
+      if (!page.cdp.isAttached()) await page.cdp.attach("1.3");
+      if (!page.cdp.isAttached()) return "model_unavailable";
+      const reason = await this.#pick(page, choice, context, tools);
+      if (!(await this.#closePicker(page, context))) return reason ?? "model_unconfirmed";
+      if (reason) return reason;
+      // The picker took the focus; the draft goes back into the empty composer.
+      return (await focus()).ready ? undefined : "model_unconfirmed";
+    } catch (error) {
+      if (error.message === "CHAT_PICKER_CHANGED") return "model_unconfirmed";
+      throw error;
+    }
+  }
+
+  async #pick(page, { model, effort }, context, tools) {
+    let state = await this.#openPicker(page, context);
+    if (!state) return "model_unavailable";
+    const row = next => next?.rows?.find(item => item.id === model);
+    if (model !== undefined && !row(state)) return "model_unavailable";
+    if (model !== undefined && !row(state).selected) {
+      // A power picker keeps its rows behind a view toggle.
+      if (!row(state).point && state.toggle) {
+        await this.#click(page, context, state.toggle, next => next.toggle);
+        state = await this.#until(page, context, next => !!row(next)?.point);
+      }
+      if (!row(state)?.point) return "model_unavailable";
+      await this.#click(page, context, row(state).point, next => row(next)?.point);
+      // Some menus close on a pick; reopen them to confirm the row and reach the effort.
+      state = await this.#until(page, context, next => next.open === false || !!row(next)?.selected);
+      if (state?.open === false) state = await this.#openPicker(page, context);
+      if (!row(state)?.selected) return "model_unconfirmed";
+    }
+    if (effort !== undefined) {
+      state = await this.#until(page, context, next => !!next.effort);
+      const level = state?.effort;
+      if (!level || effort < level.min || effort > level.max || !level.available[effort - level.min]) return "model_unavailable";
+      if (level.value !== effort) {
+        const focused = await this.#read(page, context, "focus_effort");
+        if (!focused.focused || focused.targetId !== level.targetId) return "model_unconfirmed";
+      }
+      // One key per step, each read back: the slider moves by position, never by a level name.
+      while (state.effort.value !== effort) {
+        const from = state.effort.value, to = from + (effort > from ? 1 : -1);
+        await this.#key(page, context, to > from ? "ArrowRight" : "ArrowLeft", { targetId: state.effort.targetId, from });
+        state = await this.#until(page, context, next => next.effort?.value !== from);
+        if (state?.effort?.value !== to) return "model_unconfirmed";
+      }
+    }
+    // Both parts of the choice are confirmed together in one last read.
+    state = await this.#read(page, context);
+    const chosen = state.rows?.find(item => item.selected);
+    if (!state.open || (model !== undefined && chosen?.id !== model) || (effort !== undefined && state.effort?.value !== effort)) return "model_unconfirmed";
+    // Q-37-6: Pro only for turns without tools.
+    // shortcut: Pro is recognized by its visible label only for this refusal, so a renamed Pro passes it; use a structural mark once the page has one.
+    if (tools && /\bpro\b/i.test((chosen?.label ?? "") + " " + (state.effort?.label ?? ""))) return "model_unavailable";
+  }
+
+  async #read(page, context, action = "read") {
+    this.#assertActive(page);
+    if (await page.url() !== context.expectedUrl) throw new Error("CHAT_PICKER_CHANGED");
+    await this.#assertChatInput(page, context.marker, context.expectedUrl);
+    this.#assertActive(page);
+    return page.evaluate(pickerDom, { action, expectedUrl: context.expectedUrl });
+  }
+
+  // Reads the picker until the condition passes, or null after the readiness time.
+  async #until(page, context, test) {
+    const deadline = this.#clock.now() + this.#readyMs;
+    do {
+      const state = await this.#read(page, context);
+      if (test(state)) return state;
+      if (this.#clock.now() >= deadline) return null;
+      await this.#clock.sleep(Math.min(200, Math.max(0, deadline - this.#clock.now())));
+    } while (true);
+  }
+
+  async #openPicker(page, context) {
+    // A fresh or hydrating page mounts the picker late; wait for it within the readiness time.
+    const state = await this.#until(page, context, next => next.open === true || !!next.control);
+    if (!state) return null;
+    if (state.open) return state;
+    await this.#click(page, context, state.control, next => !next.open && next.control);
+    return this.#until(page, context, next => next.open === true);
+  }
+
+  // False when the picker stays open.
+  async #closePicker(page, context) {
+    const state = await this.#read(page, context);
+    if (!state.open) return true;
+    await this.#key(page, context, "Escape", { menuId: state.menuId, controlId: state.control?.targetId });
+    return !!(await this.#until(page, context, next => next.open !== true));
+  }
+
+  async #click(page, context, { x, y, targetId }, target) {
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+      const current = target(await this.#read(page, context));
+      if (!current || current.targetId !== targetId || current.x !== x || current.y !== y ||
+          await page.url() !== context.expectedUrl) throw new Error("CHAT_PICKER_CHANGED");
+      this.#assertActive(page);
+      await page.cdp.sendCommand("Input.dispatchMouseEvent", type === "mouseMoved" ? { type, x, y } : { type, x, y, button: "left", clickCount: 1 });
+    }
+  }
+
+  // Arrow and Escape keys only; each dispatch stays bound to its picker and focused effort owner.
+  async #key(page, context, key, target) {
+    for (const type of ["keyDown", "keyUp"]) {
+      const state = await this.#read(page, context);
+      const matches = key === "Escape"
+        ? state.control?.targetId === target.controlId && (state.open ? state.menuId === target.menuId : type === "keyUp")
+        : state.open && state.effort?.targetId === target.targetId && state.effort.focused &&
+          (type === "keyUp" || state.effort.value === target.from);
+      if (!matches || await page.url() !== context.expectedUrl) throw new Error("CHAT_PICKER_CHANGED");
+      this.#assertActive(page);
+      await page.cdp.sendCommand("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: keyCodes[key] });
+    }
+  }
+
+  // Reads the selectable model rows and effort levels on the request's page. It clicks only to open and close the picker.
+  models(requestId) {
+    return this.#run(requestId, async record => {
+      const page = await this.#pageFor(requestId);
+      if (!page.cdp) return null;
+      this.#assertActive(page);
+      if (!page.cdp.isAttached()) await page.cdp.attach("1.3");
+      if (!page.cdp.isAttached()) return null;
+      const currentUrl = await page.url();
+      this.#assertActive(page);
+      if (!String(currentUrl).startsWith(origin + "/")) await page.load(origin + "/");
+      this.#assertActive(page);
+      const context = { expectedUrl: await page.url(), marker: record?.marker };
+      try {
+        const state = await this.#openPicker(page, context);
+        if (!(await this.#closePicker(page, context)) || !state) return null;
+        const effort = state.effort;
+        return {
+          models: state.rows.map(({ id, label, selected }) => ({ id, label, selected })),
+          efforts: effort ? effort.available.map((available, index) => ({ value: effort.min + index, available, selected: effort.min + index === effort.value,
+            ...(effort.min + index === effort.value && effort.label ? { label: effort.label } : {}) })) : [],
+        };
+      } catch (error) {
+        if (error.message === "CHAT_PICKER_CHANGED" || error.chatObservation) return null;
+        throw error;
+      }
+    });
   }
 
   async #settleUncertain(record, save) {
