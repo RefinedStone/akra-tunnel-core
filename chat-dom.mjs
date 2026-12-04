@@ -71,13 +71,18 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   let prompt, allows = [], denies = [];
   if (cards.length === 1) {
     const { alert, asks } = cards[0];
-    // A random id per card element: a new card, even for the same tool, never reuses it.
-    if (!alert.getAttribute("data-akra-approval")) alert.setAttribute("data-akra-approval", crypto.randomUUID());
     const ask = asks.at(-1), [, en, ko] = normalize(ask.textContent).match(question);
     const rest = alert.cloneNode(true);
     rest.querySelectorAll("button,[role=button]").forEach(node => node.remove());
     const details = normalize(rest.textContent.replace(ask.textContent, " "));
     const tool = details.match(/^ChatGPT will call .+?['’]s (.+?) tool\b/)?.[1];
+    // Renderers can reuse an alert element for a different request. Consent is
+    // bound to the displayed request as well as the element, never its old text.
+    const content = JSON.stringify([en ?? ko, tool ?? null, details || null]);
+    if (!alert.getAttribute("data-akra-approval") || alert.getAttribute("data-akra-approval-content") !== content) {
+      alert.setAttribute("data-akra-approval", crypto.randomUUID());
+      alert.setAttribute("data-akra-approval-content", content);
+    }
     prompt = { id: alert.getAttribute("data-akra-approval"), app: en ?? ko, ...(tool ? { tool } : {}), ...(details ? { details } : {}) };
     // The card's buttons are the nearest ones around the question, never beyond its turn.
     const buttons = scope => [...scope.querySelectorAll('button,[role="button"]')].filter(node => visible(node) && enabled(node));

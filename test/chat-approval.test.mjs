@@ -338,3 +338,106 @@ test("approval recheck honors takeover after sampling without dispatching", asyn
   await assert.rejects(f.host.resolveApproval("job", { cardId: id, decision: "allow_once" }), /TAKEOVER/);
   assert.deepEqual(f.commands, []);
 });
+
+
+// Reusing an alert node must never reuse consent for different request content.
+function changeApprovalContent(b, field) {
+  const alert = b.document.querySelector('[role="alert"]');
+  const [ask, details] = alert.querySelectorAll("p");
+  if (field === "app") ask.textContent = labels.en.ask("Another fixture app");
+  else if (field === "tool") details.textContent = "ChatGPT will call Akra Tunnel's Delete item tool.";
+  else details.textContent += ' Arguments: {"path":"fixture-content.txt"}';
+  return alert;
+}
+
+for (const field of ["app", "tool", "details"]) {
+  test("approval content change in " + field + " invalidates consent on the same alert node", async t => {
+    const f = await harness(t);
+    f.turn(card());
+    const alert = f.b.document.querySelector('[role="alert"]');
+    const first = (await f.host.observe("job")).approval;
+    assert.equal(changeApprovalContent(f.b, field), alert);
+    const stale = await f.host.resolveApproval("job", { cardId: first.id, decision: "allow_once" });
+    assert.deepEqual([stale.clicked, stale.reason], [false, "approval_changed"]);
+    assert.deepEqual([f.commands, f.b.clicks], [[], []]);
+    const next = (await f.host.observe("job")).approval;
+    assert.notEqual(next.id, first.id);
+    assert.equal((await f.host.observe("job")).approval.id, next.id);
+    assert.equal((await f.host.resolveApproval("job", { cardId: next.id, decision: "allow_once" })).clicked, true);
+    assert.deepEqual(f.b.clicks, ["Allow once"]);
+  });
+}
+
+test("approval identity remains stable when only normalized presentation changes", () => {
+  const b = browser(), marker = "[akra-chat:content-fixture]";
+  b.body("<main>" + userTurn(marker) + card() + "</main>");
+  const first = observe(b, marker).approval;
+  const [ask, details] = b.document.querySelectorAll('[role="alert"] p');
+  ask.innerHTML = "<strong>Allow ChatGPT to use</strong>  Akra Tunnel?";
+  details.textContent = " ChatGPT   will call Akra Tunnel's Run command tool. ";
+  assert.deepEqual(observe(b, marker).approval, first);
+});
+
+test("approval content change starts a separate deadline after the old request expired", async t => {
+  const f = await harness(t, { approvalMs: 1000 });
+  f.turn(card());
+  const first = (await f.host.observe("job")).approval;
+  f.clock.at += 1000;
+  changeApprovalContent(f.b, "details");
+  const next = (await f.host.observe("job")).approval;
+  assert.notEqual(next.id, first.id);
+  assert.equal((await f.host.resolveApproval("job", { cardId: first.id, decision: "deny" })).reason, "approval_changed");
+  f.clock.at += 999;
+  assert.equal((await f.host.resolveApproval("job", { cardId: next.id, decision: "deny" })).clicked, true);
+  assert.deepEqual(f.b.clicks, ["Deny"]);
+});
+
+test("approval content change gets its own click journal and preserves it after failure and restart", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  f.b.document.addEventListener("click", event => event.stopImmediatePropagation(), { capture: true });
+  const first = (await f.host.observe("job")).approval;
+  assert.equal((await f.host.resolveApproval("job", { cardId: first.id, decision: "allow_once" })).reason, "approval_unconfirmed");
+  changeApprovalContent(f.b, "tool");
+  const next = (await f.host.observe("job")).approval;
+  assert.notEqual(next.id, first.id);
+  assert.equal((await f.host.resolveApproval("job", { cardId: next.id, decision: "deny" })).reason, "approval_unconfirmed");
+  assert.equal(f.commands.length, 4);
+  const updatedCard = f.b.document.querySelector("[data-card]");
+  f.turn(card("en", { app: "Third fixture app" }));
+  await f.host.observe("job");
+  f.b.document.querySelector("[data-card]").replaceWith(updatedCard);
+  f.failObservations();
+  assert.equal((await f.host.observe("job")).phase, "load_failed");
+  await f.lease.release();
+  const lease = await acquireHostLease(f.home);
+  const restarted = f.make(lease);
+  assert.equal((await restarted.observe("job")).approval.id, next.id);
+  assert.equal((await restarted.resolveApproval("job", { cardId: next.id, decision: "deny" })).reason, "approval_repeated");
+  assert.equal(f.commands.length, 4);
+  await lease.release();
+});
+
+test("approval content change after the target snapshot stops both mouse events", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  const id = (await f.host.observe("job")).approval.id;
+  f.afterTarget(() => changeApprovalContent(f.b, "details"));
+  const result = await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" });
+  assert.deepEqual([result.clicked, result.reason], [false, "approval_changed"]);
+  assert.deepEqual([f.events, f.b.clicks], [[], []]);
+});
+
+test("approval content change after mousePressed stops the release and any replay", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  const id = (await f.host.observe("job")).approval.id;
+  f.afterPress(() => changeApprovalContent(f.b, "details"));
+  const result = await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" });
+  assert.deepEqual([result.clicked, result.reason], [true, "approval_unconfirmed"]);
+  assert.deepEqual(f.events, ["mousePressed"]);
+  assert.deepEqual(f.b.clicks, []);
+  assert.equal((await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" })).reason, "approval_repeated");
+  assert.deepEqual(f.events, ["mousePressed"]);
+  assert.notEqual((await f.host.observe("job")).approval.id, id);
+});
