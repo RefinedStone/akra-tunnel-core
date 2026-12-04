@@ -21,12 +21,23 @@ The native runtime installer fetches the exact upstream commit, adds a small std
 
 ## miuuyy/codex-chatgpt-web
 
-The binary verification, managed runtime, secret separation, readiness checks, and Launcher supervision patterns were informed by this project. Akra Tunnel is a separate implementation and does not include its ChatGPT browser automation or Codex bridge.
+The binary verification, managed runtime, secret separation, readiness checks, and Launcher supervision patterns were informed by this project. Akra Tunnel is a separate implementation and does not include its Playwright browser worker or Codex bridge.
 
 - Source: https://github.com/miuuyy/codex-chatgpt-web
 - Inspected commit: `2569603f950de3a123e31bd26e7c8757566066f3`
 - License: MIT
 - Copyright: 2026 codex-chatgpt-web contributors
+
+The `chat` completion and notice detection in `chat-dom.mjs` ports ideas from this project: completion by a copy action after the answer and no Stop control, the language-neutral Stop glyph, the stable-answer settle time, and the rate-limit, expired-session and message-too-long notice wording. Inspected commit for this port: `7e18e5217b468393b84dbd648fb26def90f468f1`.
+
+## steipete/oracle
+
+The `chat` Chat/Work mode detection and the Cloudflare challenge and page warning wording in `chat-dom.mjs` port ideas from oracle's `ensureChatMode`, Cloudflare verdict and `uiWarnings`. No code is copied verbatim; Akra detects the mode only and does not click.
+
+- Source: https://github.com/steipete/oracle
+- Inspected commit: `370a0a93da640ad08fc1b9f63dc3d74e1979915b`
+- License: MIT
+- Copyright: 2026 Peter Steinberger
 
 The MIT license text applying to the MIT-licensed components is reproduced in this repository's `LICENSE` file.
 

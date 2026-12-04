@@ -33,13 +33,19 @@ export interface ChatRequest {
   maxResumes: number;
 }
 
-export type ChatPhase = "running" | "complete" | "stopped" | "failed" | "disconnected" | "blocked" | "unknown" | "load_failed";
+export type ChatPhase = "running" | "complete" | "stopped" | "failed" | "disconnected" | "blocked" | "limited" | "unknown" | "load_failed";
+/** Why a job is `blocked`, `limited` or `failed`, when the page showed a known cause. */
+export type ChatReason =
+  | "login" | "cloudflare" | "session_expired" | "approval" | "work_mode"
+  | "rate_limited" | "cooldown"
+  | "message_too_long" | "response_error" | "warning";
 export type ChatDelivery = "not_sent" | "sending" | "host_acknowledged" | "message_observed" | "progress_observed" | "send_uncertain";
 
 export interface ChatObservation {
   requestId: string;
   delivery: ChatDelivery;
   phase: ChatPhase;
+  reason?: ChatReason;
   evidence: "none" | "dom";
   recovery: "none" | "in_progress" | "exhausted";
   resumes: number;
@@ -52,8 +58,12 @@ export class ChatSessionService {
     lease: HostLease | null;
     pageFor(requestId: string): PagePort | Promise<PagePort>;
     readinessMs?: number;
+    /** A complete answer must stay the same for this long. Default 2000. */
+    settleMs?: number;
+    clock?: { now(): number; sleep(ms: number): Promise<void> };
   });
-  status(): { host: boolean; reason?: "chat_host_busy" };
+  /** `cooldownMs` is the time left before a submit may touch the page after a rate limit. */
+  status(): { host: boolean; reason?: "chat_host_busy" | "chat_rate_limited"; cooldownMs?: number };
   submit(request: ChatRequest): Promise<ChatObservation>;
   observe(requestId: string): Promise<ChatObservation | null>;
   readResult(requestId: string): Promise<string | null>;
