@@ -34,3 +34,9 @@ npm install "git+https://github.com/RefinedStone/akra-tunnel-core.git#<full-comm
 ```
 
 For a portable tarball, run `npm pack --ignore-scripts` in a checkout of that commit and install the tarball by its repository-relative path.
+
+## 글 작업 fixture 검증
+
+`test/chat-session-fixture.test.mjs`는 PagePort가 전달받은 함수를 별도 DOM 문맥에 직렬화해 실행합니다. 새 대화·임시 대화·기존 대화에서 한 번 전송, 현재 표식의 결과 수집, 재시작 후 결과 보존과 응답 유실 복구를 검증합니다. 전송 직전 주소 변경, 로그인·챌린지, 8가지 관찰 단계에서도 불필요한 전송·재시도 클릭이 없는지 확인합니다.
+
+이 검증은 합성 DOM을 사용하는 자동 시험입니다. 실제 계정에서 임시 대화와 앱 선택을 함께 실행하는 확인은 별도 사용자 실행 검증으로 남으며, fixture 통과를 실제 ChatGPT 확인으로 기록하지 않습니다. 관련 이슈: [#4](https://github.com/RefinedStone/akra-tunnel-core/issues/4), [#7](https://github.com/RefinedStone/akra-tunnel-core/issues/7).
