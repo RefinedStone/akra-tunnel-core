@@ -34,3 +34,13 @@ npm install "git+https://github.com/RefinedStone/akra-tunnel-core.git#<full-comm
 ```
 
 For a portable tarball, run `npm pack --ignore-scripts` in a checkout of that commit and install the tarball by its repository-relative path.
+
+## Shared continuation engine and observation ports
+
+The legacy host owns its continuation store, schema, enrollment budget and recovery runner. New frontends call `createContinuationHost({ home, frontend, usedTunnelApp })`; only the view lifecycle and the local app-classification policy remain outside the core. The existing `runtime` object is still accepted as an override for old adapters. Values omitted from it use the shared engine. The `akra-tunnel-core/legacy/engine` entry exports the same store, contracts and runner for CLI/runtime compatibility adapters; consumers should re-export these instead of keeping another implementation. Saved watch/enrollment records and the broker protocol remain unchanged. Zod is a pure JavaScript runtime dependency pinned to the original schema version.
+
+`LegacyPagePort` adds synchronous `url`, page lifecycle events and an event-aware `LegacyCdpPort` to the text-only `PagePort`. It does not expose Electron types. The CDP observer can use an already attached transport. `observeCloudConversation` returns a reader with `dispose()`, and `observeDiscoveryRateLimits` returns a disposer. Disposal removes only the observer subscriptions; it does not detach a transport shared with the frontend. Late response bodies after disposal, a detach, or a different main-frame navigation cannot update observation state.
+
+A frontend supplies finite operation deadlines and navigation guards, and keeps a visible view inside its hidden host window; `setVisible(false)` can stop the page from updating. It owns login, account selection and user takeover. A busy frontend may query the owner through the authenticated existing broker descriptor; it must not create a second browser runner. Stopping a busy frontend does not close the owner broker.
+
+Verification uses synthetic pages, fake CDP ports, real local broker pipes and temporary store files. It does not use a real ChatGPT account. The linked launcher integration must pin the core commit and pass its existing continuation, broker and launcher smoke fixtures before the extraction can be treated as integrated.

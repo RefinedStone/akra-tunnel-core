@@ -1,6 +1,6 @@
 # Third-party notices
 
-These notices describe the wider Akra Tunnel project. This core package ships only JavaScript sources and TypeScript declarations. It has no npm runtime dependencies and does not ship the upstream binaries, native installer, or image codecs listed below.
+These notices describe the wider Akra Tunnel project. This core package ships only JavaScript sources and TypeScript declarations. Its only npm runtime dependency is Zod (MIT), the pure JavaScript schema validator and does not ship the upstream binaries, native installer, or image codecs listed below.
 
 ## openai/tunnel-client
 
@@ -47,3 +47,10 @@ The MIT license text applying to the MIT-licensed components is reproduced in th
 - Exact direct dependency: `sharp@0.35.4` (Apache-2.0).
 - Used only for bounded pixel validation and test fixture creation; delivered original files are not re-encoded.
 - Native/wasm platform packages and their dependencies are pinned with integrity values in the npm lockfiles. Preserve their included LICENSE/NOTICE files, including `node_modules/@img/sharp-*/LICENSE`, when redistributing an installed runtime. They include third-party codec notices and are not relicensed under this repository's MIT license.
+
+## Shared continuation engine
+
+The contracts, store, enrollment and runner were moved without Git history from Akra Tunnel revision `3e6347b45bfef60902c63ea91ce8ae655a444881` (MIT, RefinedStone). Only reusable code and synthetic tests belong here; account records, deployment logs and private analysis are excluded. The schema and persisted record format are retained. Zod `4.4.3` matches the source lockfile.
+
+- Zod source: https://github.com/colinhacks/zod
+- License: MIT. Preserve the dependency license when redistributing it.
