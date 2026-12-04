@@ -164,6 +164,37 @@ export class ChatSessionService {
           this.#noteLimit(record);
         } else if (connector && (record.reason = await this.#selectConnector(page, connector, startUrl))) {
           // The draft is never inserted, so nothing can be sent.
+        } else if (page.cdp) {
+          this.#assertActive(page);
+          // Attaching cannot submit a message. Fail before inserting a draft or marking it sending.
+          if (!page.cdp.isAttached()) await page.cdp.attach("1.3");
+          if (!page.cdp.isAttached()) throw new Error("CHAT_CDP_UNAVAILABLE");
+          this.#assertActive(page);
+          const args = { marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue", chip: connector };
+          const prepared = await page.evaluate(chatDom, { ...args, action: "prepare" });
+          if (!prepared.point) {
+            if (prepared.phase) {
+              record.phase = prepared.phase;
+              if (prepared.reason) record.reason = prepared.reason;
+              this.#noteLimit(prepared);
+            }
+          } else {
+            // The durable write must precede the click, never the other way round.
+            record.delivery = "sending";
+            await save(record);
+            this.#assertActive(page);
+            const confirmed = await page.evaluate(chatDom, { ...args, action: "confirm" });
+            if (!confirmed.point) {
+              record.delivery = "not_sent";
+              if (confirmed.phase) record.phase = confirmed.phase;
+              if (confirmed.reason) record.reason = confirmed.reason;
+              this.#noteLimit(confirmed);
+            } else {
+              this.#assertActive(page);
+              await this.#clickOnce(page, args, confirmed.point);
+              record.delivery = await this.#accepted(page, record.marker) ? "host_acknowledged" : "send_uncertain";
+            }
+          }
         } else {
           this.#assertActive(page);
           // After a chip the marker needs its own line to stay observable.
@@ -187,6 +218,36 @@ export class ChatSessionService {
       await save(record);
       return publicObservation(record);
     });
+  }
+
+  // One trusted click (oracle, MIT). It is never repeated, whatever follows.
+  async #clickOnce(page, args, { x, y }) {
+    const cdp = page.cdp;
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+      this.#assertActive(page);
+      if (await page.url() !== args.expectedUrl) throw new Error("CHAT_TARGET_CHANGED");
+      this.#assertActive(page);
+      // Each CDP round trip can yield to navigation, takeover or a composer edit.
+      const current = await page.evaluate(chatDom, { ...args, action: "confirm" });
+      this.#assertActive(page);
+      if (!current.point || current.point.x !== x || current.point.y !== y ||
+          await page.url() !== args.expectedUrl) throw new Error("CHAT_TARGET_CHANGED");
+      this.#assertActive(page);
+      await cdp.sendCommand("Input.dispatchMouseEvent", { type, x, y,
+        ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }) });
+    }
+  }
+
+  // A trusted click reports no result, so acceptance is the marker in a user turn before the readiness deadline.
+  async #accepted(page, marker) {
+    const deadline = this.#clock.now() + this.#readyMs;
+    do {
+      this.#assertActive(page);
+      const seen = await page.evaluate(chatDom, { action: "observe", marker }).catch(() => ({}));
+      if (seen.markerObserved) return true;
+      if (this.#clock.now() >= deadline) return false;
+      await this.#clock.sleep(Math.min(200, Math.max(0, deadline - this.#clock.now())));
+    } while (true);
   }
 
   // Reuses the legacy mention picker on the idle composer. Returns a reason when the chip is not confirmed.
