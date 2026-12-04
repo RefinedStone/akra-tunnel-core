@@ -17,6 +17,8 @@ async function harness(t) {
   const lease = await acquireHostLease(home);
   let url = "about:blank", draft, clicks = 0, loads = [], sample = { phase: "unknown" }, lost = false, blocked = false;
   let active = true, focusReply = null, onSleep = () => {}, onLoad = () => {};
+  let prepareReply = { point: { x: 25, y: 35 } }, failInput = false;
+  const input = [];
   const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; onSleep(); } };
   const page = {
     url: () => url,
@@ -33,12 +35,23 @@ async function harness(t) {
         if (lost) throw new Error("RESPONSE_LOST");
         return { clicked: true };
       }
+      if (args.action === "prepare") {
+        assert.match(args.draft, /^\[akra-chat:[a-f0-9-]+\]\n\nfixture$/);
+        return prepareReply;
+      }
       if (args.action === "stop") return { clicked: true };
       return sample;
     },
   };
   const make = (current, options) => new ChatSessionService({ home, lease: current, pageFor: () => page, readinessMs: 0, ...options });
-  return { home, lease, make, clock, get clicks() { return clicks; }, loads,
+  const cdp = { async sendCommand(method, params) {
+    input.push([method, params.type]);
+    if (failInput && params.type === "mousePressed") throw new Error("RESPONSE_LOST");
+  } };
+  return { home, lease, make, clock, get clicks() { return clicks; }, loads, input,
+    get draft() { return draft; },
+    useCdp() { page.cdp = cdp; }, prepare(reply) { prepareReply = reply; }, failInput() { failInput = true; },
+    presses: () => input.filter(([, type]) => type === "mousePressed").length,
     focus(reply) { focusReply = reply; }, onSleep(callback) { onSleep = callback; }, onLoad(callback) { onLoad = callback; },
     sample(next, at = conversation) { sample = next; url = at; },
     lose() { lost = true; }, block() { blocked = true; }, takeOver() { active = false; } };
@@ -236,6 +249,46 @@ test("a Work conversation is refused with its reason and nothing is sent", async
   const refused = await f.make(f.lease).submit({ ...request, session: { mode: "continue", chatUrl: conversation } });
   assert.deepEqual([refused.delivery, refused.phase, refused.reason, refused.evidence], ["not_sent", "blocked", "work_mode", "dom"]);
   assert.equal(f.clicks, 0);
+});
+
+test("a trusted send inserts in the page and presses the one send point once", async t => {
+  const f = await harness(t);
+  f.useCdp();
+  f.sample({ phase: "running", markerObserved: true });
+  const host = f.make(f.lease);
+  assert.equal((await host.submit(request)).delivery, "host_acknowledged");
+  await host.submit(request);
+  assert.deepEqual(f.input, [["Input.dispatchMouseEvent", "mouseMoved"], ["Input.dispatchMouseEvent", "mousePressed"],
+    ["Input.dispatchMouseEvent", "mouseReleased"]]);
+  // Text never goes through page.insertText or CDP Input.insertText.
+  assert.equal(f.draft, undefined);
+  assert.equal(f.clicks, 0);
+});
+
+test("a rejected draft or a missing send point presses nothing", async t => {
+  const f = await harness(t);
+  f.useCdp();
+  f.prepare({ ready: false, clicked: false, phase: "unknown" });
+  const rejected = await f.make(f.lease).submit(request);
+  assert.deepEqual([rejected.delivery, rejected.phase], ["not_sent", "unknown"]);
+  assert.deepEqual(f.input, []);
+});
+
+test("an unconfirmed trusted press is send_uncertain and never repeats across a restart", async t => {
+  const f = await harness(t);
+  f.useCdp();
+  const host = f.make(f.lease, { clock: f.clock, readinessMs: 1_000 });
+  assert.equal((await host.submit(request)).delivery, "send_uncertain");
+  assert.equal(f.clock.at, 1_000);
+  f.failInput();
+  assert.equal((await host.submit({ ...request, requestId: "lost" })).delivery, "send_uncertain");
+  assert.equal(f.presses(), 2);
+  await f.lease.release();
+  const next = await acquireHostLease(f.home);
+  const restarted = f.make(next);
+  for (const requestId of ["job", "lost"]) assert.equal((await restarted.submit({ ...request, requestId })).delivery, "send_uncertain");
+  assert.equal(f.presses(), 2);
+  await next.release();
 });
 
 test("shipped JavaScript imports no Electron and npm installs no browser or native dependencies", async () => {

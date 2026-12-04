@@ -145,6 +145,24 @@ export class ChatSessionService {
           this.#noteLimit(record);
         } else if (connector && (record.reason = await this.#selectConnector(page, connector, startUrl))) {
           // The draft is never inserted, so nothing can be sent.
+        } else if (page.cdp) {
+          this.#assertActive(page);
+          const args = { marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue", chip: connector };
+          const prepared = await page.evaluate(chatDom, { ...args, action: "prepare" });
+          if (!prepared.point) {
+            if (prepared.phase) {
+              record.phase = prepared.phase;
+              if (prepared.reason) record.reason = prepared.reason;
+              this.#noteLimit(prepared);
+            }
+          } else {
+            // The durable write must precede the click, never the other way round.
+            record.delivery = "sending";
+            await save(record);
+            this.#assertActive(page);
+            await this.#clickOnce(page.cdp, prepared.point);
+            record.delivery = await this.#accepted(page, record.marker) ? "host_acknowledged" : "send_uncertain";
+          }
         } else {
           this.#assertActive(page);
           // After a chip the marker needs its own line to stay observable.
@@ -185,6 +203,25 @@ export class ChatSessionService {
       if (!Object.hasOwn(connectorReasons, error.message)) throw error;
       return connectorReasons[error.message];
     }
+  }
+
+  // One trusted click (oracle, MIT). It is never repeated, whatever follows.
+  async #clickOnce(cdp, { x, y }) {
+    await cdp.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await cdp.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+    await cdp.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+  }
+
+  // A trusted click reports no result, so acceptance is the marker in a user turn before the readiness deadline.
+  async #accepted(page, marker) {
+    const deadline = this.#clock.now() + this.#readyMs;
+    do {
+      this.#assertActive(page);
+      const seen = await page.evaluate(chatDom, { action: "observe", marker }).catch(() => ({}));
+      if (seen.markerObserved) return true;
+      if (this.#clock.now() >= deadline) return false;
+      await this.#clock.sleep(Math.min(200, Math.max(0, deadline - this.#clock.now())));
+    } while (true);
   }
 
   async #settleUncertain(record, save) {

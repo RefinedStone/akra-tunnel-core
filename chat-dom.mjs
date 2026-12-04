@@ -94,7 +94,8 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
   // and only the one the caller selected, checked in this same evaluation.
   const mention = '[app-mention-path],[data-prompt-link-href^="app://"]';
   const mentions = [...(region?.querySelectorAll(mention) ?? [])].filter(node => !node.parentElement?.closest(mention));
-  if (action === "send" && chip) {
+  const chipped = (action === "send" || action === "prepare") && !!chip;
+  if (chipped) {
     const node = mentions.length === 1 && composer?.contains(mentions[0]) ? mentions[0] : null;
     const name = normalize(node?.getAttribute("app-mention-name") || node?.getAttribute("app-mention-display-name") || node?.getAttribute("data-prompt-link-label")?.replace(/^\$/, "") || node?.textContent);
     const appId = (node?.getAttribute("app-mention-path") || node?.getAttribute("data-prompt-link-href") || "").replace(/^app:\/\//, "");
@@ -102,18 +103,52 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
   }
   if (!composer || !region || stops.length || (bootstrap && turns.length) || matched ||
       [...region.querySelectorAll('img,[data-testid*="attachment"],[data-testid*="file-thumbnail"]')].some(node => !node.closest(mention)) ||
-      mentions.length !== (action === "send" && chip ? 1 : 0) || mentions.some(node => !composer.contains(node))) {
+      mentions.length !== (chipped ? 1 : 0) || mentions.some(node => !composer.contains(node))) {
     return { ready: false, phase, ...(issue ? { reason: issue } : {}) };
   }
+  // Trusted send (cdp): replace the whole composer in the page, never through CDP Input.insertText, which
+  // ChatGPT's Lexical treats as typing and rewrites with Markdown shortcuts (codex-chatgpt-web, MIT).
+  const selectAll = () => {
+    composer.focus();
+    if (composer.value !== undefined) composer.select();
+    else document.getSelection().selectAllChildren(composer);
+  };
+  if (action === "prepare") {
+    selectAll();
+    // After the confirmed chip the draft goes on its own line behind it; otherwise it replaces everything.
+    if (chipped) document.getSelection().collapseToEnd();
+    document.execCommand("insertText", false, chipped ? "\n" + draft : draft);
+  }
+  // Exact text: each paragraph is a line, <br> breaks a line, and a paragraph's last <br> only holds it open.
+  const read = node => [...node.childNodes].map((child, index, all) => child.nodeType === Node.TEXT_NODE ? child.data
+    : child.nodeName === "BR" ? (index === all.length - 1 ? "" : "\n") : child.nodeType === Node.ELEMENT_NODE ? read(child) : "").join("");
+  const exact = () => {
+    if (composer.value !== undefined) return composer.value;
+    const bare = composer.cloneNode(true);
+    bare.querySelectorAll(mention).forEach(node => node.remove());
+    const all = [...bare.childNodes].every(node => ["P", "DIV"].includes(node.nodeName)) ? [...bare.childNodes].map(read).join("\n") : read(bare);
+    // The chip's own line keeps at most the space the picker left after it.
+    return chipped ? all.replace(/^[  ]*\n/, "") : all;
+  };
   const clone = composer.cloneNode(true);
   clone.querySelectorAll(mention).forEach(node => node.remove());
   clone.querySelectorAll("br").forEach(node => node.replaceWith(document.createTextNode("\n")));
   clone.querySelectorAll("p,div,li").forEach(node => { node.prepend("\n"); node.append("\n"); });
   const text = normalize(composer.value ?? clone.textContent);
   if (action === "focus" && !text) { composer.focus(); return { ready: true }; }
-  if (action === "send" && text === normalize(draft)) {
+  if (action === "send" ? text === normalize(draft) : action === "prepare" && exact() === draft) {
     const sends = [...region.querySelectorAll('button[data-testid="send-button"],button#composer-submit-button,button[aria-label="Send prompt"],button[aria-label="메시지 보내기"]')].filter(node => visible(node) && enabled(node));
+    // The caller clicks this point once through CDP Input; prepare itself never clicks.
+    if (sends.length === 1 && action === "prepare") {
+      const box = sends[0].getBoundingClientRect();
+      return { point: { x: box.left + box.width / 2, y: box.top + box.height / 2 } };
+    }
     if (sends.length === 1) { sends[0].click(); return { clicked: true }; }
+  }
+  // An unsendable draft never stays behind.
+  if (action === "prepare") {
+    selectAll();
+    document.execCommand("delete");
   }
   return { ready: false, clicked: false, phase };
 }

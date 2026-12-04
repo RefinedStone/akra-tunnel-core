@@ -97,3 +97,93 @@ test("a Work conversation or a selected Work composer is refused before input", 
   assert.deepEqual(run(`<nav><a href="/c/00000000-0000-4000-8000-000000000001"><span data-thread-title>Work</span></a></nav>${composer}`,
     { action: "focus" }), { ready: true });
 });
+
+// Plain-text editing as a contenteditable composer does it: one paragraph per line, and an empty
+// line keeps its placeholder <br>. `shortcuts` mimics the Markdown rewrite typed input receives.
+function prepare(draft, { body = composer, shortcuts = false, chip } = {}) {
+  const { window } = new JSDOM(`<!doctype html><body>${body}</body>`, { url: home });
+  const { document } = window;
+  window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 10, height: 10, left: 20, top: 30 });
+  let clicks = 0;
+  window.HTMLElement.prototype.click = () => { clicks++; };
+  const commands = [];
+  document.execCommand = (command, _ui, value) => {
+    commands.push(command);
+    const target = document.activeElement?.value !== undefined ? document.activeElement : document.getSelection().anchorNode;
+    if (target.value !== undefined) { target.value = command === "insertText" ? value : ""; return true; }
+    const lines = command === "insertText" ? value.split("\n") : [""];
+    // A collapsed caret at the end continues the last paragraph, as typing after a chip does.
+    const atEnd = document.getSelection().isCollapsed && target.lastElementChild;
+    const nodes = (atEnd ? lines.slice(1) : lines).map(line => {
+      const heading = shortcuts && line.startsWith("# ");
+      const node = document.createElement(heading ? "h1" : "p");
+      node.innerHTML = line ? (shortcuts ? line.replace(/^# /, "").replace(/`([^`]*)`/g, "<code>$1</code>") : "") : "<br>";
+      if (line && !shortcuts) node.textContent = line;
+      return node;
+    });
+    if (atEnd) { target.lastElementChild.append(lines[0]); target.append(...nodes); } else target.replaceChildren(...nodes);
+    return true;
+  };
+  const globals = { document, location: window.location, getComputedStyle: window.getComputedStyle, Node: window.Node };
+  const saved = Object.fromEntries(Object.keys(globals).map(key => [key, globalThis[key]]));
+  Object.assign(globalThis, globals);
+  try {
+    const result = chatDom({ action: "prepare", marker, draft, expectedUrl: home, bootstrap: true, chip });
+    const editor = document.querySelector("#prompt-textarea");
+    return { result, clicks, commands, left: editor.value ?? editor.textContent, chips: editor.querySelectorAll("[app-mention-path]").length };
+  } finally { Object.assign(globalThis, saved); window.close(); }
+}
+
+test("prepare inserts Markdown, lines, emoji and long text unchanged and returns the one send point", () => {
+  const drafts = [
+    `${marker}\n\n# Title\n- item\n* star\n\n\`\`\`js\nconst a = \`x\`;\n\`\`\``,
+    `${marker}\n\nfirst\n\n\nthird line with  two spaces `,
+    `${marker}\n\n한국어 😀 👩‍👩‍👧 ✅`,
+    `${marker}\n\n${"long line ".repeat(20_000)}\nend`,
+  ];
+  for (const draft of drafts) {
+    const prepared = prepare(draft);
+    assert.deepEqual(prepared.result, { point: { x: 25, y: 35 } }, draft.slice(0, 40));
+    assert.deepEqual([prepared.clicks, prepared.commands], [0, ["insertText"]]);
+  }
+  const textarea = prepare(`${marker}\n\n# x\n`, { body: `<form><textarea id="prompt-textarea"></textarea><button data-testid="send-button">s</button></form>` });
+  assert.deepEqual([textarea.result, textarea.left], [{ point: { x: 25, y: 35 } }, `${marker}\n\n# x\n`]);
+});
+
+test("a rewritten draft is cleared and never sent", () => {
+  for (const draft of [`${marker}\n\n# Title`, `${marker}\n\nuse \`code\``]) {
+    const prepared = prepare(draft, { shortcuts: true });
+    assert.deepEqual(prepared.result, { ready: false, clicked: false, phase: "unknown" });
+    assert.deepEqual([prepared.clicks, prepared.commands, prepared.left], [0, ["insertText", "delete"], ""]);
+  }
+});
+
+test("prepare gives no point unless exactly one visible, enabled send button exists", () => {
+  const form = buttons => `<form><div id="prompt-textarea" contenteditable="true"></div>${buttons}</form>`;
+  const cases = [
+    "",
+    `<button data-testid="send-button">s</button><button aria-label="Send prompt">s</button>`,
+    `<button data-testid="send-button" disabled>s</button>`,
+    `<button data-testid="send-button" aria-disabled="true">s</button>`,
+    `<button data-testid="send-button" style="display:none">s</button>`,
+  ];
+  for (const buttons of cases) {
+    const prepared = prepare(`${marker}\n\nfixture`, { body: form(buttons) });
+    assert.equal(prepared.result.point, undefined, buttons);
+    assert.deepEqual([prepared.clicks, prepared.left], [0, ""], buttons);
+  }
+});
+
+test("prepare keeps the confirmed connector chip and puts the draft on its own line after it", () => {
+  const chip = { name: "Akra Tunnel", appId: "asdk_app_tunnel" };
+  const body = `<form><div id="prompt-textarea" contenteditable="true"><p><span app-mention-path="app://asdk_app_tunnel" app-mention-name="Akra Tunnel">Akra Tunnel</span> </p></div><button data-testid="send-button">s</button></form>`;
+  const draft = `${marker}\n\n# fixture`;
+  const kept = prepare(draft, { body, chip });
+  assert.deepEqual([kept.result, kept.chips, kept.commands, kept.clicks], [{ point: { x: 25, y: 35 } }, 1, ["insertText"], 0]);
+  assert.equal(kept.left, `Akra Tunnel ${marker}# fixture`);
+  // Another app's chip is refused before any text goes in.
+  const other = prepare(draft, { body, chip: { ...chip, appId: "asdk_app_other" } });
+  assert.deepEqual([other.result.reason, other.commands, other.clicks], ["connector_unconfirmed", [], 0]);
+  // Without a requested connector, a chip still blocks the trusted send.
+  assert.equal(prepare(draft, { body }).result.point, undefined);
+});
