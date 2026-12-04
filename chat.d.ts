@@ -75,7 +75,7 @@ export interface ChatApproval {
 export type ChatApprovalDecision = "allow_once" | "deny";
 
 export interface ChatApprovalResult {
-  /** True after one click was dispatched. Never more than one per card. */
+  /** True once a click gesture starts; approval_unconfirmed can mean its release was suppressed. Never more than one per card. */
   clicked: boolean;
   reason?: "approval_changed" | "approval_repeated" | "approval_timeout" | "approval_ambiguous" | "approval_unconfirmed" | "cdp_unavailable";
   observation: ChatObservation;

@@ -445,6 +445,9 @@ export class ChatSessionService {
       const page = await this.#pageFor(requestId);
       const cdp = page.cdp;
       if (!cdp) return refuse("cdp_unavailable");
+      // Bind every sample to the observed conversation, never to whichever URL is current later.
+      const expectedUrl = record.chatUrl ?? await page.url();
+      if (await page.url() !== expectedUrl) return refuse("approval_changed");
       const deadline = record.approval.seenAt + this.#approvalMs;
       if (this.#clock.now() >= deadline) return refuse("approval_timeout");
       this.#assertActive(page);
@@ -454,7 +457,10 @@ export class ChatSessionService {
       } catch { return refuse("cdp_unavailable"); }
       const look = async () => {
         this.#assertActive(page);
-        return page.evaluate(chatDom, { action: "approve", marker: record.marker, expectedUrl: await page.url(), cardId, choice: decision === "deny" ? "deny" : "allow" });
+        const url = await page.url();
+        this.#assertActive(page);
+        if (url !== expectedUrl) return { state: "changed" };
+        return page.evaluate(chatDom, { action: "approve", marker: record.marker, expectedUrl, cardId, choice: decision === "deny" ? "deny" : "allow" });
       };
       let target;
       // A click while Stop is visible can fail with "Invalid conversation body" (codex-chatgpt-web).
@@ -466,9 +472,21 @@ export class ChatSessionService {
       if (target.state !== "ready") return refuse("approval_ambiguous");
       record.approval.clicked = true;
       await save(record);
-      this.#assertActive(page);
+      let pressed;
       for (const type of ["mousePressed", "mouseReleased"]) {
+        // Persistence and CDP calls yield to navigation and renderer changes. Re-read both times.
+        target = await look();
+        const expired = this.#clock.now() >= deadline;
+        const moved = pressed && (target.x !== pressed.x || target.y !== pressed.y);
+        if (expired || target.state !== "ready" || moved) {
+          if (pressed) return { clicked: true, reason: "approval_unconfirmed", observation: publicObservation(record) };
+          // No input was dispatched. The same card may be reconsidered within its original deadline.
+          delete record.approval.clicked;
+          await save(record);
+          return refuse(expired ? "approval_timeout" : target.state === "changed" ? "approval_changed" : "approval_ambiguous");
+        }
         this.#assertActive(page);
+        if (type === "mousePressed") pressed = { x: target.x, y: target.y };
         await cdp.sendCommand("Input.dispatchMouseEvent", { type, x: target.x, y: target.y, button: "left", clickCount: 1 });
       }
       const until = this.#clock.now() + 5_000;
