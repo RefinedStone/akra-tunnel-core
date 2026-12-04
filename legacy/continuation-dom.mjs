@@ -1,5 +1,5 @@
 // Serialized into a sandboxed ChatGPT page. Uses rendered DOM only.
-export function continuationDom({ expectedUrl, action = "observe", expectedTurnId, expectedResponseId, readResponseId = false, expectedAccount, prompt, allowDisconnected = false, allowStopped = false, plugins = [], query = "", plugin } = {}) {
+export function continuationDom({ expectedUrl, action = "observe", expectedTurnId, expectedResponseId, readResponseId = false, expectedAccount, prompt, allowDisconnected = false, allowStopped = false, plugins = [], query = "", plugin, menuOnly = false } = {}) {
   if (location.href !== expectedUrl) return action === "observe"
     ? { chatUrl: location.origin + location.pathname, turnId: null, phase: "unknown", composerEmpty: false, attachments: false, account: null, reason: "conversation_changed", latestUserText: "", assistantProgress: false }
     : { error: "TARGET_NOT_READY" };
@@ -105,7 +105,9 @@ export function continuationDom({ expectedUrl, action = "observe", expectedTurnI
   if (action === "plugin_state") return { selectedPlugins, draftText };
   if (action === "select_plugin") {
     if (draftText !== normalize(query) || !samePlugins(selectedPlugins, plugins)) return { error: "DRAFT_CHANGED" };
+    // menuOnly limits the click to an enabled entry of an open listbox or menu.
     const candidates = controls.filter(el => !composerRegion?.contains(el) && !el.disabled &&
+      (!menuOnly || (el.closest('[role="listbox"],[role="menu"]') && el.getAttribute("aria-disabled") !== "true")) &&
       (label(el) === plugin.name || label(el).startsWith(plugin.name + " ")));
     if (candidates.length !== 1) return { error: "PLUGIN_SELECTION_UNAVAILABLE" };
     candidates[0].click(); return { selected: true };

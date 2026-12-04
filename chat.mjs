@@ -4,6 +4,8 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chatDom } from "./chat-dom.mjs";
 import { leaseState, syncDirectory, writeSynced } from "./host-lease.mjs";
+import { continuationDom } from "./legacy/continuation-dom.mjs";
+import { selectPlugins } from "./legacy/continuation-input.mjs";
 
 export { acquireHostLease } from "./host-lease.mjs";
 
@@ -13,6 +15,11 @@ const digest = value => createHash("sha256").update(value).digest("hex");
 const checkId = id => {
   if (typeof id !== "string" || !id.trim() || id.length > 256) throw new Error("CHAT_REQUEST_ID_INVALID");
 };
+const validConnector = value => value === undefined || (typeof value?.name === "string" && typeof value.appId === "string" &&
+  /^[\p{L}\p{N}_. -]{1,100}$/u.test(value.name) && /^asdk_app_[a-zA-Z0-9_-]{1,180}$/.test(value.appId));
+// Selection errors from the shared legacy picker. Other errors keep the existing failure handling.
+const connectorReasons = { PLUGIN_SELECTION_UNAVAILABLE: "connector_not_found", PLUGIN_CONTEXT_MISSING: "connector_unconfirmed",
+  DRAFT_CHANGED: "connector_unconfirmed", TARGET_NOT_READY: "connector_unconfirmed" };
 const publicObservation = ({ requestId, delivery, phase, reason, evidence, recovery, resumes, chatUrl }) =>
   ({ requestId, delivery, phase, ...(reason ? { reason } : {}), evidence, recovery, resumes, ...(chatUrl ? { chatUrl } : {}) });
 // Account cooldown after a rate limit: 5, 15, then 30 minutes until a response completes.
@@ -90,14 +97,16 @@ export class ChatSessionService {
     page?.assertActive?.();
   }
 
-  submit({ requestId, session, instruction, maxResumes }) {
+  submit({ requestId, session, instruction, maxResumes, connector: input }) {
+    // Snapshot once: validation, fingerprint, selection and send use the same values.
+    const connector = input && typeof input === "object" ? { name: input.name, appId: input.appId } : input;
     const mode = session?.mode;
     const chatUrl = mode === "continue" ? session.chatUrl : undefined;
     if (!["new", "temporary", "continue"].includes(mode) || (mode === "continue" && !conversationUrl(chatUrl)) ||
         typeof instruction !== "string" || !instruction.trim() || instruction.length > 250_000 ||
-        !Number.isSafeInteger(maxResumes) || maxResumes < 0) throw new Error("CHAT_REQUEST_INVALID");
+        !Number.isSafeInteger(maxResumes) || maxResumes < 0 || !validConnector(connector)) throw new Error("CHAT_REQUEST_INVALID");
     const startUrl = chatUrl ?? (origin + (mode === "temporary" ? "/?temporary-chat=true" : "/"));
-    const fingerprint = digest(JSON.stringify([mode, chatUrl, instruction, maxResumes]));
+    const fingerprint = digest(JSON.stringify([mode, chatUrl, instruction, maxResumes, ...(connector ? [connector.appId, connector.name] : [])]));
     return this.#run(requestId, async (existing, save) => {
       if (existing) {
         if (existing.fingerprint !== fingerprint) throw new Error("CHAT_REQUEST_CONFLICT");
@@ -134,14 +143,17 @@ export class ChatSessionService {
           if (ready.reason) record.reason = ready.reason;
           if (["blocked", "limited", "load_failed"].includes(record.phase)) record.evidence = "dom";
           this.#noteLimit(record);
+        } else if (connector && (record.reason = await this.#selectConnector(page, connector, startUrl))) {
+          // The draft is never inserted, so nothing can be sent.
         } else {
           this.#assertActive(page);
-          await page.insertText(draft);
+          // After a chip the marker needs its own line to stay observable.
+          await page.insertText(connector ? "\n" + draft : draft);
           // The durable write must precede the click, never the other way round.
           record.delivery = "sending";
           await save(record);
           this.#assertActive(page);
-          const sent = await page.evaluate(chatDom, { action: "send", marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue" });
+          const sent = await page.evaluate(chatDom, { action: "send", marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue", chip: connector });
           record.delivery = sent.clicked === true ? "host_acknowledged" : sent.clicked === false ? "not_sent" : "send_uncertain";
           if (sent.clicked !== true && sent.phase) {
             record.phase = sent.phase;
@@ -156,6 +168,23 @@ export class ChatSessionService {
       await save(record);
       return publicObservation(record);
     });
+  }
+
+  // Reuses the legacy mention picker on the idle composer. Returns a reason when the chip is not confirmed.
+  async #selectConnector(page, connector, expectedUrl) {
+    const { turnId } = await page.evaluate(continuationDom, { expectedUrl });
+    // allowStopped accepts any idle last turn (or none), not only a failed one.
+    const args = { expectedUrl, expectedTurnId: turnId, allowStopped: true, menuOnly: true };
+    try {
+      await selectPlugins({
+        read: (action, extra) => page.evaluate(continuationDom, { ...args, action, ...extra }),
+        insertText: text => page.insertText(text),
+        assertActive: () => this.#assertActive(page),
+      }, [connector]);
+    } catch (error) {
+      if (!Object.hasOwn(connectorReasons, error.message)) throw error;
+      return connectorReasons[error.message];
+    }
   }
 
   async #settleUncertain(record, save) {
