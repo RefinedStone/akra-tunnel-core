@@ -74,6 +74,7 @@ export class ChatSessionService {
   /** `cooldownMs` is the time left before a submit may touch the page after a rate limit. */
   status(): { host: boolean; reason?: "chat_host_busy" | "chat_rate_limited"; cooldownMs?: number };
   submit(request: ChatRequest): Promise<ChatObservation>;
+  /** Non-owners read only the last persisted observation; only the owner polls or recovers the page. */
   observe(requestId: string): Promise<ChatObservation | null>;
   readResult(requestId: string): Promise<string | null>;
   stop(requestId: string): Promise<ChatObservation | null>;
