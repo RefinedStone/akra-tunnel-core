@@ -181,7 +181,10 @@ export class ChatSessionService {
   async #settle(page, record, first) {
     if (first.phase !== "complete" || !this.#settleMs) return first;
     await this.#clock.sleep(this.#settleMs);
-    const next = await this.#sample(page, record, false).catch(() => ({ phase: "load_failed" }));
+    const second = await this.#sample(page, record, false).catch(() => ({ phase: "load_failed" }));
+    // The first look already proved delivery and its URL; keep them for recovery, never its result.
+    const next = { ...second, markerObserved: first.markerObserved || second.markerObserved,
+      assistantProgress: first.assistantProgress || second.assistantProgress, chatUrl: second.chatUrl ?? first.chatUrl };
     if (next.phase !== "complete" || next.result === first.result) return next;
     const { result: _changed, ...changed } = next;
     return { ...changed, phase: "running" };

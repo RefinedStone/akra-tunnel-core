@@ -204,6 +204,18 @@ test("a completion seen after a recovery load also waits for the settle time", a
   assert.equal(await host.readResult("job"), null);
 });
 
+test("a failure during the settle time keeps the first sample's conversation URL for recovery", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease, { clock: f.clock, settleMs: 2_000 });
+  await host.submit(request);
+  f.sample({ phase: "complete", markerObserved: true, result: "answer", chatUrl: conversation });
+  f.onSleep(() => f.sample({ phase: "disconnected" }));
+  f.onLoad(() => f.sample({ phase: "running", markerObserved: true, chatUrl: conversation }));
+  const observed = await host.observe("job");
+  assert.deepEqual([observed.phase, observed.recovery, observed.resumes, observed.chatUrl], ["running", "none", 1, conversation]);
+  assert.equal(await host.readResult("job"), null);
+});
+
 test("a limit seen after delivery keeps the conversation URL for a later recovery", async t => {
   const f = await harness(t);
   const host = f.make(f.lease, { clock: f.clock, settleMs: 0 });
