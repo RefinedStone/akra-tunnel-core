@@ -13,10 +13,11 @@ const answer = text => `<div data-message-author-role="assistant"><div class="ma
 const copy = `<button data-testid="copy-turn-action-button" aria-label="Kopieren">c</button>`;
 const stopGlyph = `<button type="button"><svg class="icon-primary-action"><path d="M4.5 5.75C4.5 5.05964 5.05964 4.5 5.75 4.5H14.25C14.9404 4.5 15.5 5.05964 15.5 5.75V14.25C15.5 14.9404 14.9404 15.5 14.25 15.5H5.75C5.05964 15.5 4.5 14.9404 4.5 14.25V5.75Z"></path></svg></button>`;
 
-function run(body, args, url = conversation) {
+function run(body, args, url = conversation, top) {
   const { window } = new JSDOM(`<!doctype html><body>${body}</body>`, { url });
   // jsdom has no layout. Every node is drawn unless its own style hides it.
   window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 10, height: 10, left: 0, top: 0 });
+  if (top) window.document.elementFromPoint = () => window.document.querySelector(top);
   const globals = { document: window.document, location: window.location, getComputedStyle: window.getComputedStyle, Node: window.Node };
   const saved = Object.fromEntries(Object.keys(globals).map(key => [key, globalThis[key]]));
   Object.assign(globalThis, globals);
@@ -96,4 +97,61 @@ test("a Work conversation or a selected Work composer is refused before input", 
   // A thread title that says Work is not the badge.
   assert.deepEqual(run(`<nav><a href="/c/00000000-0000-4000-8000-000000000001"><span data-thread-title>Work</span></a></nav>${composer}`,
     { action: "focus" }), { ready: true });
+});
+
+// The handoff card as the 2026-12-04 screen showed it. Synthetic, not a captured DOM.
+const card = ({ stay = "Chat에 머무르기 <span>24</span>", work = "Work에서 계속하기 <kbd>⏎</kbd>", hidden = "" } = {}) =>
+  `<div data-testid="handoff"><h3>ChatGPT Work에서 계속하세요</h3><p>문서 작성 및 편집, 앱 사용, 여러 단계의 작업 완료</p>`
+  + `<button id="stay"${hidden}>${stay}</button><button id="work"${hidden}>${work}</button></div>`;
+
+test("a visible handoff card blocks with its reason and gives the Stay position only when Stay is on top", () => {
+  const seen = run(`<main>${user}${answer("")}${card()}</main>${composer}`, { action: "observe" }, conversation, "#stay");
+  assert.deepEqual([seen.phase, seen.reason, seen.markerObserved, seen.stay], ["blocked", "chat_work_handoff", true, { x: 5, y: 5 }]);
+  const english = run(`<main>${user}${card({ stay: "Stay in Chat 30", work: "Continue in Work Return" })}</main>`, { action: "observe" }, conversation, "#stay");
+  assert.deepEqual([english.reason, english.stay], ["chat_work_handoff", { x: 5, y: 5 }]);
+  // Something else on top, such as Continue in Work, gives no position, so nothing can be clicked.
+  for (const top of [undefined, "#work"]) {
+    const covered = run(`<main>${user}${card()}</main>`, { action: "observe" }, conversation, top);
+    assert.deepEqual([covered.reason, covered.stay], ["chat_work_handoff", undefined]);
+  }
+});
+
+test("a collapsed handoff card in Previous activity is still reported, with no position", () => {
+  const collapsed = `<details><summary>Previous activity</summary>${card({ hidden: ' style="display:none"' })}</details>`;
+  const seen = run(`<main>${user}${collapsed}</main>${composer}`, { action: "observe" }, conversation, "#stay");
+  assert.deepEqual([seen.phase, seen.reason, seen.stay], ["blocked", "chat_work_handoff", undefined]);
+});
+
+test("no input action runs while the card is visible, and chat_mode passes only without it", () => {
+  for (const action of ["focus", "send", "chat_mode", "stop"]) {
+    const refused = run(`${card()}${composer}`, { action, draft: "x", bootstrap: true }, home, "#stay");
+    assert.deepEqual([refused.ready, refused.clicked, refused.reason], [false, false, "chat_work_handoff"], action);
+  }
+  assert.deepEqual(run(`<main>${user}${answer("answer")}</main>${composer}`, { action: "chat_mode" }), { ready: true });
+  const work = `<button role="radio" aria-checked="true">Work</button>`;
+  assert.equal(run(`${work}${composer}`, { action: "chat_mode" }, home).reason, "work_mode");
+});
+
+test("a gone card, an earlier card and similar answer text are not a handoff", () => {
+  assert.equal(observe(`<main>${user}${answer("answer")}${copy}</main>${composer}`).phase, "complete");
+  // A card above the last user turn belongs to an earlier request.
+  const earlier = observe(`<main>${card()}${user}${answer("answer")}${copy}</main>`);
+  assert.deepEqual([earlier.phase, earlier.reason], ["complete", undefined]);
+  // Labels inside the answer, even as buttons, are content.
+  const quoted = answer(`Click <button>Stay in Chat 24</button> or <button>Continue in Work ⏎</button>. ChatGPT Work에서 계속하세요`);
+  const content = observe(`<main>${user}${quoted}${copy}</main>`);
+  assert.deepEqual([content.phase, content.reason], ["complete", undefined]);
+  // The labels without a countdown or key hint, or with a third button, are not the card.
+  assert.equal(observe(`<main>${user}${answer("part")}<div><button>Stay in Chat</button><button>Continue in Work</button></div></main>`).reason, undefined);
+  assert.equal(observe(`<main>${user}${answer("part")}${card().replace("</div>", "<button>Later</button></div>")}</main>`).reason, undefined);
+});
+
+test("a card-less stall is reported only when a Work proposal has neither progress nor completion", () => {
+  const proposal = answer("This needs ChatGPT Work. Continue in ChatGPT Work to finish it.");
+  const stalled = observe(`<main>${user}${proposal}</main>${composer}`);
+  assert.deepEqual([stalled.phase, stalled.reason], ["blocked", "chat_work_handoff_stalled"]);
+  assert.equal(observe(`<main>${user}${answer("Work에서 계속하면 문서를 만들 수 있습니다")}</main>`).reason, "chat_work_handoff_stalled");
+  assert.equal(observe(`<main>${user}${proposal}</main><button data-testid="stop-button">x</button>`).phase, "running");
+  assert.equal(observe(`<main>${user}${proposal}${copy}</main>`).phase, "complete");
+  assert.equal(observe(`<main>${user}${answer("part")}</main>`).reason, undefined);
 });
