@@ -52,7 +52,7 @@
   "scripts": {
     "test": "node --test",
     "verify": "npm run typecheck && npm test",
-    "typecheck": "tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext chat.d.ts tunnel.d.ts protocol.d.mts activity.d.mts"
+    "typecheck": "tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext chat.d.ts tunnel.d.ts protocol.d.mts activity.d.mts type-tests/protocol-contract.mts"
   },
   "devDependencies": {
     "jsdom": "29.1.1",
