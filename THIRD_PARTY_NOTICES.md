@@ -34,11 +34,15 @@ The `chat` tool approval card handling in `chat-dom.mjs` and `chat.mjs` ports id
 
 The `chat` trusted send in `chat-dom.mjs` ports the composer input from the same commit: the whole composer is selected and replaced with the page's plain-text `execCommand("insertText")` instead of CDP `Input.insertText`, the text is read back and compared exactly, and a rejected draft is cleared.
 
+The `chat` model and effort picker in `chat-picker.mjs` and `chat.mjs` ports ideas from `src/chatgpt-ui/model-picker.ts` and its picker fixtures at the same commit: the structural picker controls (neutral tone, model-switcher test id, reasoning navigation target), the menu owned through `aria-controls`, the power view with its model-list toggle, the slider range read from `aria-valuemin`, `aria-valuemax` and `aria-valuenow` with one tick per level, the leading level name of the slider announcement, and arrow-key steps that are read back before anything is sent. No code is copied verbatim. The test fixtures are new synthetic pages.
+
 ## steipete/oracle
 
 The `chat` Chat/Work mode detection and the Cloudflare challenge and page warning wording in `chat-dom.mjs` port ideas from oracle's `ensureChatMode`, Cloudflare verdict and `uiWarnings`. No code is copied verbatim; Akra detects the mode only and does not click.
 
 The `chat` trusted send in `chat.mjs` ports oracle's trusted click: one `mouseMoved`, `mousePressed`, `mouseReleased` sequence through CDP `Input.dispatchMouseEvent` at the center of the one confirmed button. It is never repeated.
+
+The `chat` model and effort picker in `chat-picker.mjs` and `chat.mjs` ports ideas from oracle's `src/browser/actions/modelSelection.ts` and `src/browser/actions/thinkingTime.ts`: `model-switcher-*` test ids as row identities, the `data-model-picker-power-slider` and `data-model-reasoning-effort-slider` containers, locked slider ticks, and the rule that a choice that cannot be confirmed after the pick is never sent. No code is copied verbatim.
 
 - Source: https://github.com/steipete/oracle
 - Inspected commit: `370a0a93da640ad08fc1b9f63dc3d74e1979915b`
