@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { JSDOM } from "jsdom";
+import { continuationDom } from "../legacy/index.mjs";
+
+const url = "https://chatgpt.com/c/00000000-0000-4000-8000-000000000001";
+const user = '<article data-message-author-role="user" data-message-id="synthetic-turn">synthetic task</article>';
+const composer = '<form><div id="prompt-textarea" contenteditable="true"></div><button type="button" aria-label="Send prompt">Send</button></form>';
+const states = [
+  ["failed", "<button>Thought failed</button>"],
+  ["disconnected", '<div role="status">Connection interrupted. Waiting for the complete answer.</div>'],
+  ["running", '<button data-testid="stop-button">Stop generating</button>'],
+  ["complete", "<button>Read aloud</button>"],
+  ["stopped", "<button>Response stopped</button>"],
+  ["blocked", "<button>Allow</button>"],
+  ["unknown", "<p>Unrecognized state</p>"],
+];
+test("legacy PagePort fixture reports every observation phase without Electron", () => {
+  for (const [expected, tail] of states) {
+    const dom = new JSDOM(user + tail + composer, { url, runScripts: "outside-only" });
+    dom.window.HTMLElement.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, width: 100, height: 20 });
+    const result = dom.window.eval("(" + continuationDom.toString() + ")")({ expectedUrl: url });
+    assert.equal(result.phase, expected);
+    dom.window.close();
+  }
+  const dom = new JSDOM("<main><p>Unable to load this ChatGPT conversation.</p><button>Retry</button></main>", { url, runScripts: "outside-only" });
+  dom.window.HTMLElement.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, width: 100, height: 20 });
+  assert.equal(dom.window.eval("(" + continuationDom.toString() + ")")({ expectedUrl: url }).phase, "load_failed");
+  dom.window.close();
+});

@@ -16,7 +16,10 @@
       "types": "./tunnel.d.ts",
       "default": "./tunnel.mjs"
     },
-    "./legacy": "./legacy/index.mjs",
+    "./legacy": {
+      "types": "./legacy/index.d.mts",
+      "default": "./legacy/index.mjs"
+    },
     "./protocol": {
       "types": "./protocol.d.mts",
       "default": "./protocol.mjs"
@@ -25,7 +28,11 @@
       "types": "./activity.d.mts",
       "default": "./activity.mjs"
     },
-    "./legacy/continuation-push": "./legacy/continuation-push.mjs"
+    "./legacy/continuation-push": "./legacy/continuation-push.mjs",
+    "./legacy/engine": {
+      "types": "./legacy/engine/index.d.mts",
+      "default": "./legacy/engine/index.mjs"
+    }
   },
   "files": [
     "chat.d.ts",
@@ -48,16 +55,21 @@
     "protocol.mjs",
     "activity.d.mts",
     "activity.mjs",
-    "docs/decisions/0001-core-runtime.md"
+    "docs/decisions/0001-core-runtime.md",
+    "legacy/index.d.mts",
+    "legacy/engine"
   ],
   "scripts": {
     "test": "node --test",
     "verify": "npm run typecheck && npm test",
-    "typecheck": "tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext chat.d.ts tunnel.d.ts protocol.d.mts activity.d.mts type-tests/protocol-contract.mts",
+    "typecheck": "tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext chat.d.ts tunnel.d.ts protocol.d.mts activity.d.mts type-tests/protocol-contract.mts legacy/index.d.mts legacy/engine/index.d.mts type-tests/legacy-ports.mts",
     "verify:package": "node scripts/verify-package.mjs"
   },
   "devDependencies": {
     "jsdom": "29.1.1",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
   }
 }

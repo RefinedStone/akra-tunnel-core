@@ -17,6 +17,7 @@ export function observeCloudConversation(contents, chatUrl, now = Date.now) {
   const inspector = contents.cdp;
   // Tags stay across reloads: this observer belongs to one conversation URL.
   let latest, currentRequest, revision = 0;
+  let active = true, attachedHere = false;
 
   const selectedResponse = (value) => {
     try {
@@ -24,7 +25,7 @@ export function observeCloudConversation(contents, chatUrl, now = Date.now) {
       return url.origin === conversationOrigin && url.pathname === responsePath;
     } catch { return false; }
   };
-  const onSelectedPage = () => !contents.isDestroyed() && contents.url() === chatUrl;
+  const onSelectedPage = () => active && !contents.isDestroyed() && contents.url() === chatUrl;
   const reset = () => {
     revision++;
     latest = undefined;
@@ -61,14 +62,17 @@ export function observeCloudConversation(contents, chatUrl, now = Date.now) {
     }
   };
   const cleanup = () => {
+    if (!active) return;
+    active = false;
     reset();
     inspector.off("message", onMessage);
+    inspector.off("detach", cleanup);
     contents.off("did-start-loading", reset);
     contents.off("render-process-gone", reset);
   };
   try {
-    if (!uuid.test(conversationId) || inspector.isAttached()) return () => undefined;
-    inspector.attach("1.3");
+    if (!uuid.test(conversationId)) { cleanup(); return Object.assign(() => undefined, { dispose: cleanup }); }
+    if (!inspector.isAttached()) { inspector.attach("1.3"); attachedHere = true; }
     inspector.on("message", onMessage);
     inspector.once("detach", cleanup);
     contents.on("did-start-loading", reset);
@@ -77,9 +81,9 @@ export function observeCloudConversation(contents, chatUrl, now = Date.now) {
       maxTotalBufferSize: maxBodyBytes * 2, maxResourceBufferSize: maxBodyBytes, maxPostDataSize: 0,
     }).catch(() => {
       cleanup();
-      if (!contents.isDestroyed() && inspector.isAttached()) inspector.detach();
+      if (attachedHere && !contents.isDestroyed() && inspector.isAttached()) inspector.detach();
     });
   } catch { cleanup(); }
   const read = () => onSelectedPage() ? latest : undefined;
-  return read;
+  return Object.assign(read, { dispose: cleanup });
 }
