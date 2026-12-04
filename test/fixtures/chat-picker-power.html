@@ -1,0 +1,65 @@
+<!doctype html>
+<!-- Behavioral fixture of the power picker (simple view with an effort slider, model rows behind a view toggle).
+     Synthetic, shaped after the codex-chatgpt-web picker fixtures; not a captured page. Rows have no test id. -->
+<body>
+<form>
+  <div id="prompt-textarea" contenteditable="true"></div>
+  <button type="button" data-tone="neutral" aria-haspopup="menu" aria-controls="picker" aria-expanded="false">6 Sol Medium</button>
+  <button type="button" data-testid="send-button">s</button>
+</form>
+<div id="picker" role="menu" hidden>
+  <div data-model-picker-view="simple">
+    <div id="simple">
+      <div role="menuitem" data-model-picker-view-toggle="true" tabindex="0"><div data-menu-row-content><span id="model"></span> <span id="level"></span></div></div>
+      <span role="status" id="status"></span>
+      <div role="menuitem" id="power" aria-label="Power" aria-describedby="status" tabindex="-1"><div data-model-picker-power-slider></div></div>
+    </div>
+    <div id="advanced" aria-hidden="true" inert style="display:none">
+      <div role="menuitemradio" aria-checked="true" tabindex="-1">Default</div>
+      <div role="menuitemradio" aria-checked="false" tabindex="-1">GPT-6 Sol</div>
+      <div role="menuitemradio" aria-checked="false" tabindex="-1">GPT-6 Astra</div>
+    </div>
+  </div>
+</div>
+<script>
+  // Knobs: ignoreRows (a row click changes nothing), step (slider move per key), stuck (Escape does not close).
+  window.fixture = { ignoreRows: false, step: 1, stuck: false };
+  const control = document.querySelector("[aria-controls=picker]"), menu = document.querySelector("#picker");
+  const simple = document.querySelector("#simple"), advanced = document.querySelector("#advanced");
+  const rows = [...advanced.children];
+  let selected = rows[0], value = 1;
+  const levels = () => selected.textContent === "GPT-6 Astra" ? ["Light", "Medium", "High", "Extra High", "Max", "Ultra"] : ["Instant", "Medium", "High", "Extra High", "Pro"];
+  function render() {
+    const names = levels();
+    document.querySelector("#model").textContent = selected.textContent;
+    document.querySelector("#level").textContent = names[value];
+    document.querySelector("#status").textContent = names[value] + ", " + (value + 1) + " of " + names.length + ".";
+    document.querySelector("[data-model-picker-power-slider]").innerHTML = '<span data-orientation="horizontal" aria-disabled="false">'
+      + names.map((_, i) => '<span data-selected="' + (i <= value) + '"></span>').join("")
+      + '<span role="slider" aria-hidden="true" aria-valuemin="0" aria-valuemax="' + (names.length - 1) + '" aria-valuenow="' + value + '"></span></span>';
+  }
+  function view(rowsShown) {
+    document.querySelector("[data-model-picker-view]").setAttribute("data-model-picker-view", rowsShown ? "advanced" : "simple");
+    simple.toggleAttribute("inert", rowsShown); simple.setAttribute("aria-hidden", String(rowsShown)); simple.style.display = rowsShown ? "none" : "";
+    advanced.toggleAttribute("inert", !rowsShown); advanced.setAttribute("aria-hidden", String(!rowsShown)); advanced.style.display = rowsShown ? "" : "none";
+  }
+  control.addEventListener("click", () => { menu.hidden = false; control.setAttribute("aria-expanded", "true"); view(false); render(); });
+  document.querySelector("[data-model-picker-view-toggle]").addEventListener("click", () => view(true));
+  for (const row of rows) row.addEventListener("click", () => {
+    if (window.fixture.ignoreRows) return;
+    selected = row; value = 1;
+    for (const other of rows) other.setAttribute("aria-checked", String(other === row));
+    view(false); render();
+  });
+  document.addEventListener("keydown", event => {
+    if (menu.hidden) return;
+    if (event.key === "Escape" && !window.fixture.stuck) { menu.hidden = true; control.setAttribute("aria-expanded", "false"); }
+    // Arrow keys move the slider only while its row has the focus.
+    if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && document.activeElement?.id === "power") {
+      value = Math.max(0, Math.min(levels().length - 1, value + (event.key === "ArrowRight" ? 1 : -1) * window.fixture.step));
+      render();
+    }
+  });
+  render(); view(false);
+</script>
+</body>
