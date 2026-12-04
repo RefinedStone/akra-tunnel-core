@@ -34,3 +34,7 @@ npm install "git+https://github.com/RefinedStone/akra-tunnel-core.git#<full-comm
 ```
 
 For a portable tarball, run `npm pack --ignore-scripts` in a checkout of that commit and install the tarball by its repository-relative path.
+
+## 패키지 독립 검증
+
+`npm ci` 후 `npm run verify`로 공개 타입과 기능 시험을 실행하고, `npm run verify:package`로 실제 tarball을 깨끗한 소비자 폴더에 설치합니다. 후자는 모든 runtime export, 제공되는 공개 타입 및 Electron·sharp·Playwright 미설치를 검사합니다. Node ESM을 직접 배포하므로 설치 시 코드 생성이나 별도 native 빌드가 없습니다. 구현 방향은 [결정 기록](docs/decisions/0001-core-runtime.md)에 정리했습니다.
