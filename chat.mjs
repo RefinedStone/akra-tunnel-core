@@ -172,7 +172,7 @@ export class ChatSessionService {
               this.#noteLimit(confirmed);
             } else {
               this.#assertActive(page);
-              await this.#clickOnce(page.cdp, confirmed.point);
+              await this.#clickOnce(page, args, confirmed.point);
               record.delivery = await this.#accepted(page, record.marker) ? "host_acknowledged" : "send_uncertain";
             }
           }
@@ -202,10 +202,21 @@ export class ChatSessionService {
   }
 
   // One trusted click (oracle, MIT). It is never repeated, whatever follows.
-  async #clickOnce(cdp, { x, y }) {
-    await cdp.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-    await cdp.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
-    await cdp.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+  async #clickOnce(page, args, { x, y }) {
+    const cdp = page.cdp;
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+      this.#assertActive(page);
+      if (await page.url() !== args.expectedUrl) throw new Error("CHAT_TARGET_CHANGED");
+      this.#assertActive(page);
+      // Each CDP round trip can yield to navigation, takeover or a composer edit.
+      const current = await page.evaluate(chatDom, { ...args, action: "confirm" });
+      this.#assertActive(page);
+      if (!current.point || current.point.x !== x || current.point.y !== y ||
+          await page.url() !== args.expectedUrl) throw new Error("CHAT_TARGET_CHANGED");
+      this.#assertActive(page);
+      await cdp.sendCommand("Input.dispatchMouseEvent", { type, x, y,
+        ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }) });
+    }
   }
 
   // A trusted click reports no result, so acceptance is the marker in a user turn before the readiness deadline.
