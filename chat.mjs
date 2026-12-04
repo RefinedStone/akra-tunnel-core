@@ -25,8 +25,9 @@ const keyCodes = { ArrowLeft: 37, ArrowRight: 39, Escape: 27 };
 // Selection errors from the shared legacy picker. Other errors keep the existing failure handling.
 const connectorReasons = { PLUGIN_SELECTION_UNAVAILABLE: "connector_not_found", PLUGIN_CONTEXT_MISSING: "connector_unconfirmed",
   DRAFT_CHANGED: "connector_unconfirmed", TARGET_NOT_READY: "connector_unconfirmed" };
-const publicObservation = ({ requestId, delivery, phase, reason, evidence, recovery, resumes, chatUrl }) =>
-  ({ requestId, delivery, phase, ...(reason ? { reason } : {}), evidence, recovery, resumes, ...(chatUrl ? { chatUrl } : {}) });
+const publicObservation = ({ requestId, delivery, phase, reason, evidence, recovery, resumes, chatUrl, approvalCancelled }) =>
+  ({ requestId, delivery, phase, ...(reason ? { reason } : {}), evidence, recovery, resumes,
+    ...(chatUrl ? { chatUrl } : {}), ...(approvalCancelled ? { approvalCancelled: true } : {}) });
 // Account cooldown after a rate limit: 5, 15, then 30 minutes until a response completes.
 const cooldownSteps = [5 * 60_000, 15 * 60_000, 30 * 60_000];
 // Time for the handoff card to close after "Stay in Chat".
@@ -626,9 +627,33 @@ export class ChatSessionService {
   }
 
   readResult(requestId) {
-    const result = record => record?.phase === "complete" ? record.result ?? null : null;
+    return this.readResultEvidence(requestId).then(result => result?.text ?? null);
+  }
+
+  // The marker is the durable, unique identity of the user message which
+  // produced the collected result. Consumers must not match only prompt text.
+  readResultEvidence(requestId) {
+    const result = record => record?.phase === "complete" && typeof record.result === "string"
+      ? { text: record.result, ...(record.marker ? { marker: record.marker } : {}) } : null;
     if (!this.#state?.active) return this.#readSnapshot(requestId).then(result);
     return this.#run(requestId, result);
+  }
+
+  async #cancelApproval(record, save) {
+    if (!record.approvalCancelled) {
+      record.approvalCancelled = true;
+      await save(record);
+    }
+  }
+
+  // Persist cancellation before a caller attempts (or cannot attempt) page Stop.
+  // A failed Stop or a new host must never re-enable approvals for this request.
+  cancelApproval(requestId) {
+    return this.#run(requestId, async (record, save) => {
+      if (!record) return false;
+      await this.#cancelApproval(record, save);
+      return true;
+    });
   }
 
   // One click on Allow once or Deny of the card last observed. Never Always allow or settings.
@@ -639,6 +664,7 @@ export class ChatSessionService {
     return this.#run(requestId, async (record, save) => {
       if (!record) return null;
       const refuse = reason => ({ clicked: false, reason, observation: publicObservation(record) });
+      if (record.approvalCancelled) return refuse("approval_cancelled");
       if (record.approval?.id !== cardId) return refuse("approval_changed");
       record.approval = rememberApproval(record, record.approval, this.#clock.now());
       // Persisted before the click: a card is clicked at most once, also across restarts.
@@ -701,6 +727,7 @@ export class ChatSessionService {
   stop(requestId) {
     return this.#run(requestId, async (record, save) => {
       if (!record) return null;
+      await this.#cancelApproval(record, save);
       await this.#settleUncertain(record, save);
       if (record.delivery === "not_sent") {
         record.phase = "stopped";
