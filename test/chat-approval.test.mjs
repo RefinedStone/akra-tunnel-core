@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { JSDOM } from "jsdom";
+import { chatDom } from "../chat-dom.mjs";
+import { acquireHostLease, ChatSessionService } from "../chat.mjs";
+
+// Synthetic approval cards shaped like the codex-chatgpt-web fixture. No real page or account is used.
+// The Korean wording is a guess until it is checked on a real Korean UI.
+const conversation = "https://chatgpt.com/c/00000000-0000-4000-8000-000000000001";
+const labels = {
+  en: { ask: app => `Allow ChatGPT to use ${app}?`, once: "Allow once", always: "Always allow", deny: "Deny" },
+  ko: { ask: app => `ChatGPT가 ${app}을 사용하도록 허용하시겠습니까?`, once: "한 번 허용", always: "항상 허용", deny: "거부" },
+};
+const card = (lang = "en", { app = "Akra Tunnel", extra = "" } = {}) => {
+  const l = labels[lang];
+  return `<div data-card><div role="alert"><p>${l.ask(app)}</p><p>ChatGPT will call ${app}'s Run command tool.</p></div>
+    <button>${l.always}</button><button>${l.deny}</button><div><button>${l.once}</button><button aria-label="Approval options">v</button></div>${extra}</div>`;
+};
+const userTurn = marker => `<div data-message-author-role="user">${marker}\n\nfixture</div>`;
+const stopButton = `<button data-testid="stop-button">x</button>`;
+
+function browser() {
+  const { window } = new JSDOM(`<!doctype html><body></body>`, { url: conversation });
+  const document = window.document;
+  const all = () => [...document.querySelectorAll("*")];
+  // jsdom has no layout. Each element gets its own 10px column, so a point hits exactly one element.
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    return { width: 10, height: 10, left: all().indexOf(this) * 10, top: 0 };
+  };
+  document.elementFromPoint = x => all()[Math.floor(x / 10)] ?? null;
+  const clicks = [];
+  document.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button || button.getAttribute("data-testid") === "send-button") return;
+    clicks.push(button.textContent);
+    if ([labels.en.once, labels.en.deny, labels.ko.once, labels.ko.deny].includes(button.textContent)) button.closest("[data-card]")?.remove();
+  });
+  const evaluate = (fn, args) => {
+    const globals = { document, location: window.location, getComputedStyle: window.getComputedStyle, Node: window.Node };
+    const saved = Object.fromEntries(Object.keys(globals).map(key => [key, globalThis[key]]));
+    Object.assign(globalThis, globals);
+    try { return fn(args); } finally { Object.assign(globalThis, saved); }
+  };
+  return { window, document, clicks, evaluate, body(html) { document.body.innerHTML = html; } };
+}
+
+const observe = (b, marker) => b.evaluate(chatDom, { action: "observe", marker, expectedUrl: conversation });
+
+test("only a visible card of the current turn is an approval, in English and Korean", () => {
+  const marker = "[akra-chat:fixture]";
+  const b = browser();
+  for (const lang of ["en", "ko"]) {
+    b.body(`<main>${userTurn(marker)}<div data-message-author-role="assistant">${card(lang)}</div></main>`);
+    const seen = observe(b, marker);
+    assert.deepEqual([seen.phase, seen.reason, seen.approval.app, seen.approval.tool], ["blocked", "approval", "Akra Tunnel", "Run command"]);
+    assert.equal(seen.approval.details, "ChatGPT will call Akra Tunnel's Run command tool.");
+    // The same card keeps its id; a new card element gets a new one.
+    assert.equal(observe(b, marker).approval.id, seen.approval.id);
+    b.body(`<main>${userTurn(marker)}<div data-message-author-role="assistant">${card(lang)}</div></main>`);
+    assert.notEqual(observe(b, marker).approval.id, seen.approval.id);
+  }
+  const ignored = [
+    `<div data-message-author-role="user">old</div>${card()}${userTurn(marker)}`,
+    `${userTurn(marker)}<div data-message-author-role="assistant"><div class="markdown">${card()}</div></div>`,
+    `${userTurn(marker)}<div data-user-message-bubble>${card()}</div>`,
+    `${userTurn(marker)}<div hidden>${card()}</div>`,
+    `${userTurn(marker)}<div aria-hidden="true">${card()}</div>`,
+    `${userTurn(marker)}${card().replace('role="alert"', 'role="alert" style="display:none"')}`,
+    `${userTurn(marker)}<div role="alert">Something went wrong</div>`,
+    `${userTurn(marker)}<p>Allow ChatGPT to use Akra Tunnel?</p>`,
+  ];
+  for (const html of ignored) {
+    b.body(`<main>${html}</main>`);
+    assert.equal(observe(b, marker).approval, undefined, html);
+  }
+  assert.deepEqual(b.clicks, []);
+});
+
+async function harness(t, { cdp = true, approvalMs = 60_000 } = {}) {
+  const home = await mkdtemp(path.join(os.tmpdir(), "akra-approval-"));
+  t.after(() => rm(home, { force: true, recursive: true }));
+  const lease = await acquireHostLease(home);
+  const b = browser();
+  b.body(`<form><div id="prompt-textarea" contenteditable="true"></div><button type="button" data-testid="send-button">s</button></form>`);
+  let marker;
+  const commands = [];
+  const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; onSleep(); } };
+  let onSleep = () => {};
+  const page = {
+    url: () => conversation,
+    load: async () => {},
+    focus: () => {},
+    insertText(text) { marker = text.split("\n")[0]; b.document.querySelector("#prompt-textarea").textContent = text; },
+    evaluate: async (fn, args) => b.evaluate(fn, args),
+    ...(cdp ? { cdp: {
+      attached: false,
+      attach() { this.attached = true; },
+      isAttached() { return this.attached; },
+      async sendCommand(method, params) {
+        commands.push(method);
+        // A press and a release on the same point make one click.
+        if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") b.document.elementFromPoint(params.x, params.y).click();
+      },
+      on() {},
+    } } : {}),
+  };
+  const host = new ChatSessionService({ home, lease, pageFor: () => page, readinessMs: 0, settleMs: 0, clock, approvalMs });
+  assert.equal((await host.submit({ requestId: "job", session: { mode: "continue", chatUrl: conversation }, instruction: "fixture", maxResumes: 0 })).delivery, "host_acknowledged");
+  const turn = html => b.body(`<main>${userTurn(marker)}<div data-message-author-role="assistant">${html}</div></main>`);
+  return { home, host, b, clock, commands, turn, onSleep(callback) { onSleep = callback; } };
+}
+
+test("allow_once clicks Allow once exactly once and confirms the card is gone", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  const seen = await f.host.observe("job");
+  assert.deepEqual([seen.phase, seen.reason, seen.approval.app], ["blocked", "approval", "Akra Tunnel"]);
+  // Card text is never written to the job file.
+  for (const file of await readdir(path.join(f.home, "chat-jobs-v1"))) {
+    assert.doesNotMatch(await readFile(path.join(f.home, "chat-jobs-v1", file), "utf8"), /Akra Tunnel|Run command/);
+  }
+  const resolved = await f.host.resolveApproval("job", { cardId: seen.approval.id, decision: "allow_once" });
+  assert.deepEqual([resolved.clicked, resolved.reason], [true, undefined]);
+  assert.deepEqual(f.b.clicks, ["Allow once"]);
+  assert.deepEqual(f.commands, ["Input.dispatchMouseEvent", "Input.dispatchMouseEvent"]);
+  const again = await f.host.resolveApproval("job", { cardId: seen.approval.id, decision: "allow_once" });
+  assert.deepEqual([again.clicked, again.reason], [false, "approval_changed"]);
+  assert.deepEqual(f.b.clicks, ["Allow once"]);
+});
+
+test("deny clicks Deny, and the Korean labels work the same way", async t => {
+  const f = await harness(t);
+  f.turn(card("ko"));
+  const seen = await f.host.observe("job");
+  assert.equal((await f.host.resolveApproval("job", { cardId: seen.approval.id, decision: "deny" })).clicked, true);
+  assert.deepEqual(f.b.clicks, ["거부"]);
+});
+
+test("a card that stays after the click is never clicked again", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  // The page ignores this click.
+  f.b.document.addEventListener("click", event => event.stopImmediatePropagation(), { capture: true });
+  const id = (await f.host.observe("job")).approval.id;
+  const first = await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" });
+  assert.deepEqual([first.clicked, first.reason], [true, "approval_unconfirmed"]);
+  const second = await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" });
+  assert.deepEqual([second.clicked, second.reason], [false, "approval_repeated"]);
+  assert.deepEqual(f.commands.length, 2);
+});
+
+test("no click while Stop is visible; after the decision time nothing is clicked and the job stays blocked", async t => {
+  const f = await harness(t, { approvalMs: 1_000 });
+  f.turn(card() + stopButton);
+  const id = (await f.host.observe("job")).approval.id;
+  const late = await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" });
+  assert.deepEqual([late.clicked, late.reason, late.observation.phase], [false, "approval_timeout", "blocked"]);
+  assert.deepEqual([f.b.clicks, f.commands], [[], []]);
+  assert.deepEqual([(await f.host.observe("job")).phase, (await f.host.observe("job")).reason], ["blocked", "approval"]);
+});
+
+test("a click waits until Stop disappears", async t => {
+  const f = await harness(t);
+  f.turn(card() + stopButton);
+  const id = (await f.host.observe("job")).approval.id;
+  f.onSleep(() => { f.b.document.querySelector('[data-testid="stop-button"]')?.remove(); });
+  assert.equal((await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" })).clicked, true);
+  assert.deepEqual(f.b.clicks, ["Allow once"]);
+});
+
+test("a changed card, duplicate buttons, missing CDP or an expired decision click nothing", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  const id = (await f.host.observe("job")).approval.id;
+  // Another tool call's card replaced it before the decision arrived.
+  f.turn(card());
+  assert.equal((await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" })).reason, "approval_changed");
+  f.turn(card("en", { extra: "<button>Allow once</button>" }));
+  const doubled = (await f.host.observe("job")).approval.id;
+  assert.equal((await f.host.resolveApproval("job", { cardId: doubled, decision: "allow_once" })).reason, "approval_ambiguous");
+  f.turn(card());
+  const fresh = (await f.host.observe("job")).approval.id;
+  f.clock.at += 60_000;
+  assert.equal((await f.host.resolveApproval("job", { cardId: fresh, decision: "allow_once" })).reason, "approval_timeout");
+  assert.deepEqual([f.b.clicks, f.commands], [[], []]);
+  assert.throws(() => f.host.resolveApproval("job", { cardId: fresh, decision: "always_allow" }), /CHAT_REQUEST_INVALID/);
+
+  const g = await harness(t, { cdp: false });
+  g.turn(card());
+  const seen = await g.host.observe("job");
+  assert.equal((await g.host.resolveApproval("job", { cardId: seen.approval.id, decision: "allow_once" })).reason, "cdp_unavailable");
+  assert.deepEqual(g.b.clicks, []);
+});
