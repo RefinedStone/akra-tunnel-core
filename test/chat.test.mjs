@@ -240,8 +240,8 @@ test("a Work conversation is refused with its reason and nothing is sent", async
 
 test("shipped JavaScript imports no Electron and npm installs no browser or native dependencies", async () => {
   const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
-  assert.deepEqual(pkg.dependencies ?? {}, {});
-  for (const directory of [root, path.join(root, "legacy")]) {
+  assert.deepEqual(Object.keys(pkg.dependencies ?? {}), ["zod"]);
+  for (const directory of [root, path.join(root, "legacy"), path.join(root, "legacy", "engine")]) {
     for (const file of await readdir(directory)) {
       if (!file.endsWith(".mjs")) continue;
       const filename = path.join(directory, file);

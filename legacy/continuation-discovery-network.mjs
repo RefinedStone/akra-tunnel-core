@@ -24,11 +24,14 @@ const remember = (map, key, value, max) => {
 export async function observeDiscoveryRateLimits(contents, onRateLimit, onPush = { socket() {}, frame() {} }, onConversation = () => undefined, onDiagnostic = () => {}) {
   const inspector = contents.cdp;
   const sockets = new Set(), conversations = new Map();
+  let active = true, revision = 0, attachedHere = false;
   const conversationOf = url => { try { const u = new URL(url); return u.origin === "https://chatgpt.com" ? conversationPath.exec(u.pathname)?.[1]?.toLowerCase() : undefined; } catch { return undefined; } };
   const readConversation = (requestId, id) => {
+    const requestedAt = revision;
     const chatUrl = "https://chatgpt.com/c/" + id;
-    const report = (outcome, extra = {}) => onDiagnostic({ kind: "body", chatUrl, outcome, ...extra });
+    const report = (outcome, extra = {}) => { if (active && revision === requestedAt) onDiagnostic({ kind: "body", chatUrl, outcome, ...extra }); };
     void inspector.sendCommand("Network.getResponseBody", { requestId }).then(result => {
+      if (!active || revision !== requestedAt) return;
       if (typeof result.body !== "string" || result.body.length > maxBodyBytes * 1.4) { report("too_large"); return; }
       const body = result.base64Encoded ? Buffer.from(result.body, "base64") : Buffer.from(result.body);
       if (body.length > maxBodyBytes) { report("too_large", { bytes: body.length }); return; }
@@ -41,9 +44,12 @@ export async function observeDiscoveryRateLimits(contents, onRateLimit, onPush =
   };
   // A main-frame navigation drops the page's sockets without a close event. Subframes (widgets) do not.
   const onNavigation = (event, _url, isInPlace, isMainFrame) => {
-    if ((event?.isMainFrame ?? isMainFrame) && !(event?.isSameDocument ?? isInPlace)) sockets.clear();
+    if ((event?.isMainFrame ?? isMainFrame) && !(event?.isSameDocument ?? isInPlace)) {
+      sockets.clear(); conversations.clear(); revision++;
+    }
   };
   const onMessage = (_event, method, details) => {
+    if (!active) return;
     if (method === "Network.requestWillBeSent") {
       const { url, method: verb } = details.request;
       if (verb === "GET" && url.startsWith("https://chatgpt.com/backend-api/")) {
@@ -62,7 +68,8 @@ export async function observeDiscoveryRateLimits(contents, onRateLimit, onPush =
     }
     if (method === "Network.responseReceived" && conversations.has(details.requestId)) {
       const r = details.response;
-      const ok = r.status === 200 && r.mimeType === "application/json" && !r.fromDiskCache && !r.fromServiceWorker;
+      const ok = conversationOf(r.url) === conversations.get(details.requestId).id &&
+        r.status === 200 && r.mimeType === "application/json" && !r.fromDiskCache && !r.fromServiceWorker;
       conversations.get(details.requestId).ok = ok;
       onDiagnostic({ kind: "response", outcome: ok ? "ok" : `status_${r.status}_${String(r.mimeType).replace(/[^\w/.-]/g, "").slice(0, 30)}` });
     }
@@ -87,9 +94,22 @@ export async function observeDiscoveryRateLimits(contents, onRateLimit, onPush =
     const key = Object.keys(headers).find(name => name.toLowerCase() === "retry-after");
     onRateLimit(key ? String(headers[key]) : undefined);
   };
-  inspector.attach("1.3");
-  inspector.on("message", onMessage);
-  contents.on("did-start-navigation", onNavigation);
-  inspector.once("detach", () => { inspector.off("message", onMessage); contents.off("did-start-navigation", onNavigation); });
-  await inspector.sendCommand("Network.enable", { maxTotalBufferSize: maxBodyBytes * 2, maxResourceBufferSize: maxBodyBytes, maxPostDataSize: 0 });
+  const cleanup = () => {
+    if (!active) return;
+    active = false; revision++; sockets.clear(); conversations.clear();
+    inspector.off("message", onMessage); inspector.off("detach", cleanup);
+    contents.off("did-start-navigation", onNavigation);
+  };
+  try {
+    if (!inspector.isAttached?.()) { inspector.attach("1.3"); attachedHere = true; }
+    inspector.on("message", onMessage);
+    contents.on("did-start-navigation", onNavigation);
+    inspector.once("detach", cleanup);
+    await inspector.sendCommand("Network.enable", { maxTotalBufferSize: maxBodyBytes * 2, maxResourceBufferSize: maxBodyBytes, maxPostDataSize: 0 });
+    return cleanup;
+  } catch (error) {
+    cleanup();
+    if (attachedHere && inspector.isAttached?.()) inspector.detach?.();
+    throw error;
+  }
 }

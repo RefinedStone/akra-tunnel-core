@@ -67,8 +67,14 @@ test("installed readers verify local core dependencies starting with schema 24",
   for (const file of ["package.json", "protocol.mjs", "activity.mjs"]) {
     await cp(new URL("../" + file, import.meta.url), join(pkg, file));
   }
+  assert.equal((await reader.getStatus()).state, "invalid");
+  await cp(new URL("../legacy/engine", import.meta.url), join(pkg, "legacy", "engine"), { recursive: true });
   assert.equal((await reader.getStatus()).state, "ready");
   await save(24, { coreContractSha256: await installedCoreContractSha256(root) });
+  assert.equal((await reader.getStatus()).state, "ready");
+  await writeFile(join(pkg, "legacy", "engine", "continuation-runner.mjs"), "// changed runner");
+  assert.equal((await reader.getStatus()).state, "invalid");
+  await cp(new URL("../legacy/engine/continuation-runner.mjs", import.meta.url), join(pkg, "legacy", "engine", "continuation-runner.mjs"));
   assert.equal((await reader.getStatus()).state, "ready");
   await writeFile(join(pkg, "activity.mjs"), "// different build");
   assert.equal((await reader.getStatus()).state, "invalid");

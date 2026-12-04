@@ -8,8 +8,11 @@ import { observeDiscoveryRateLimits } from "./continuation-discovery-network.mjs
 import { observeCloudConversation, sameCloudTurn } from "./continuation-cloud-snapshot.mjs";
 import { sendContinuationInput } from "./continuation-input.mjs";
 import { acquireHostLease } from "../chat.mjs";
-export function createContinuationHost({ home, onStatus = () => {}, discoveryTiming, frontend, runtime }) {
-  const { CONTINUATION_PROTOCOL, continuationHome, continuationPipe, startWatchSchema, watchIdSchema, checkpointSchema, turnRefSchema, ContinuationStore, OBSERVATION_MAX_AGE_MS, ContinuationEnrollment, DISCOVERY_HOME, enrollmentPolicySchema, checkContinuation, continueStoppedTurn, ensurePrivateDirectory, usedTunnelApp } = runtime;
+import * as defaultRuntime from "./engine/index.mjs";
+export function createContinuationHost({ home, onStatus = () => {}, discoveryTiming, frontend, runtime = {}, usedTunnelApp: classifier }) {
+  const { CONTINUATION_PROTOCOL, continuationHome, continuationPipe, startWatchSchema, watchIdSchema, checkpointSchema, turnRefSchema, ContinuationStore, OBSERVATION_MAX_AGE_MS, ContinuationEnrollment, DISCOVERY_HOME, enrollmentPolicySchema, checkContinuation, continueStoppedTurn, ensurePrivateDirectory, DISCOVERY_TIMING } = { ...defaultRuntime, ...runtime };
+  const usedTunnelApp = classifier ?? runtime.usedTunnelApp;
+  discoveryTiming ??= DISCOVERY_TIMING;
   if (typeof usedTunnelApp !== "function") throw new TypeError("runtime.usedTunnelApp is required");
   const directory = continuationHome(path.join(home, "continuation")), descriptor = path.join(directory, "browser.json");
   const token = randomBytes(32).toString("hex"), socketPath = continuationPipe(directory);
@@ -18,10 +21,11 @@ export function createContinuationHost({ home, onStatus = () => {}, discoveryTim
   const cloudSnapshots = new WeakMap();
   let server, timer, stopped = true, ownsSocket = false, queue = Promise.resolve();
   const serial = fn => { const op = queue.then(fn); queue = op.catch(() => {}); return op; };
-  let discoveryTimer, discoveryView, discoveryObserver, discoveryPending, discoveryUrls = [];
+  let discoveryTimer, discoveryView, discoveryObserver, discoveryPending, discoveryDispose, discoveryUrls = [];
   const discoveryEvidence = new Map();
   let lease;
   const { newView, showView, parkView } = frontend;
+  const closeView = view => { cloudSnapshots.get(view)?.dispose?.(); frontend.closeView(view); };
   const loadConversation = (view, url) => view.load(url);
   const bounded = async (operation, milliseconds) => {
     let timeout;
@@ -47,7 +51,7 @@ export function createContinuationHost({ home, onStatus = () => {}, discoveryTim
       // Chromium needs a committed renderer before Network.enable can acknowledge.
       discoveryObserver = bounded((async () => {
         await view.load("about:blank");
-        await observeDiscoveryRateLimits(view, header => {
+        discoveryDispose = await observeDiscoveryRateLimits(view, header => {
           void enrollment.rateLimited(header).catch(() => enrollment.noteDiscovery("browser_unavailable"));
         }, {
           socket: () => enrollment.notePushSocket(),
@@ -61,7 +65,7 @@ export function createContinuationHost({ home, onStatus = () => {}, discoveryTim
           return used ? "tunnel_calls" : "no_tunnel_calls";
         }, event => enrollment.noteTagDiagnostic(event));
       })(), 5000).catch(error => {
-        frontend.closeView(view);
+        closeView(view);
         throw error;
       });
     }
@@ -269,7 +273,7 @@ export function createContinuationHost({ home, onStatus = () => {}, discoveryTim
       for (const [id, view] of views) {
         const w = store.list().find(w => w.id === id);
         if (!w || w.stopped || w.checkpoint.stage === "complete") {
-          frontend.closeView(view); views.delete(id);
+          closeView(view); views.delete(id);
         }
       }
     } finally {
@@ -339,9 +343,10 @@ export function createContinuationHost({ home, onStatus = () => {}, discoveryTim
       for (const socket of sockets) socket.destroy();
       await queue;
       await discoveryPending;
-      if (discoveryView && !discoveryView.isDestroyed()) frontend.closeView(discoveryView);
+      discoveryDispose?.(); discoveryDispose = undefined;
+      if (discoveryView && !discoveryView.isDestroyed()) closeView(discoveryView);
       discoveryView = undefined;
-      for (const view of views.values()) if (!view.isDestroyed()) frontend.closeView(view);
+      for (const view of views.values()) if (!view.isDestroyed()) closeView(view);
       views.clear();
       frontend.stop();
       if (server?.listening) await new Promise(resolve => server.close(resolve));

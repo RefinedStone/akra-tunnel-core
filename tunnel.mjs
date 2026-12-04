@@ -25,6 +25,18 @@ export async function installedCoreContractSha256(runtimeRoot) {
     if (bytes.length === 0) throw new Error("Empty installed core export: " + name);
     hash.update(createHash("sha256").update(bytes).digest());
   }
+  // Older core packages did not export the shared engine; retain their exact digest.
+  const engine = pkg.exports?.["./legacy/engine"];
+  if (engine !== undefined) {
+    if (engine?.default !== "./legacy/engine/index.mjs" || Object.keys(engine).some(key => key !== "types" && key !== "default")) {
+      throw new Error("Unexpected installed core export: legacy/engine");
+    }
+    for (const name of ["index", "continuation-chat-tag", "continuation-contracts", "continuation-store", "continuation-enrollment", "continuation-runner", "private-directory"]) {
+      const bytes = await readFile(join(directory, "legacy", "engine", name + ".mjs"));
+      if (bytes.length === 0) throw new Error("Empty installed core engine: " + name);
+      hash.update(createHash("sha256").update(bytes).digest());
+    }
+  }
   return hash.digest("hex");
 }
 
