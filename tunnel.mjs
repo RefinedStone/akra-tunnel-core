@@ -1,15 +1,43 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+
+export const TUNNEL_RUNTIME_SCHEMA_VERSION = 24;
+// These formats use top-level SHA-256 fields for the caller's declared artifacts.
+const readableSchemas = new Set([22, 23, 24]);
+
+/** Read the agent's own package. Node's ancestor lookup is unsuitable for an installation check. */
+export async function installedCoreContractSha256(runtimeRoot) {
+  const directory = join(runtimeRoot, "node_modules", "akra-tunnel-core");
+  const manifest = await readFile(join(directory, "package.json"));
+  const pkg = JSON.parse(manifest);
+  if (pkg.name !== "akra-tunnel-core") throw new Error("Invalid installed core package");
+  const hash = createHash("sha256");
+  hash.update(createHash("sha256").update(manifest).digest());
+  for (const name of ["protocol", "activity"]) {
+    const filename = name + ".mjs";
+    const entry = pkg.exports?.["./" + name];
+    // The published contract uses unconditional ESM runtime files and a types entry.
+    if (entry?.default !== "./" + filename || Object.keys(entry).some(key => key !== "types" && key !== "default")) {
+      throw new Error("Unexpected installed core export: " + name);
+    }
+    const bytes = await readFile(join(directory, filename));
+    if (bytes.length === 0) throw new Error("Empty installed core export: " + name);
+    hash.update(createHash("sha256").update(bytes).digest());
+  }
+  return hash.digest("hex");
+}
 
 export class TunnelRuntimeService {
   #manifestPath;
   #schemaVersion;
   #artifacts;
+  #verifyInstalledCore;
 
-  constructor({ manifestPath, schemaVersion, artifacts }) {
+  constructor({ manifestPath, schemaVersion, artifacts, verifyInstalledCore = false }) {
     this.#manifestPath = resolve(manifestPath);
     this.#schemaVersion = schemaVersion;
+    this.#verifyInstalledCore = verifyInstalledCore;
     this.#artifacts = Object.entries(artifacts).map(([key, file]) => [key, resolve(file)]);
     if (this.#artifacts.length === 0) throw new TypeError("At least one runtime artifact is required");
   }
@@ -23,11 +51,19 @@ export class TunnelRuntimeService {
     }
     try {
       const manifest = JSON.parse(raw);
-      if (manifest?.schemaVersion !== this.#schemaVersion) return { state: "invalid" };
+      const schema = manifest?.schemaVersion;
+      const supported = this.#schemaVersion === undefined ? readableSchemas.has(schema) : schema === this.#schemaVersion;
+      if (!supported) return { state: "invalid" };
       for (const [key, file] of this.#artifacts) {
         const digest = Object.hasOwn(manifest, key) && manifest[key];
         if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) return { state: "invalid" };
         if (createHash("sha256").update(await readFile(file)).digest("hex") !== digest) {
+          return { state: "invalid" };
+        }
+      }
+      if (this.#verifyInstalledCore && schema >= 24) {
+        const actual = await installedCoreContractSha256(dirname(this.#manifestPath));
+        if (Object.hasOwn(manifest, "coreContractSha256") && actual !== manifest.coreContractSha256) {
           return { state: "invalid" };
         }
       }

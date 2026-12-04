@@ -4,6 +4,8 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chatDom } from "./chat-dom.mjs";
 import { leaseState, syncDirectory, writeSynced } from "./host-lease.mjs";
+import { continuationDom } from "./legacy/continuation-dom.mjs";
+import { selectPlugins } from "./legacy/continuation-input.mjs";
 
 export { acquireHostLease } from "./host-lease.mjs";
 
@@ -13,25 +15,51 @@ const digest = value => createHash("sha256").update(value).digest("hex");
 const checkId = id => {
   if (typeof id !== "string" || !id.trim() || id.length > 256) throw new Error("CHAT_REQUEST_ID_INVALID");
 };
-const publicObservation = ({ requestId, delivery, phase, evidence, recovery, resumes, chatUrl }) =>
-  ({ requestId, delivery, phase, evidence, recovery, resumes, ...(chatUrl ? { chatUrl } : {}) });
+const validConnector = value => value === undefined || (typeof value?.name === "string" && typeof value.appId === "string" &&
+  /^[\p{L}\p{N}_. -]{1,100}$/u.test(value.name) && /^asdk_app_[a-zA-Z0-9_-]{1,180}$/.test(value.appId));
+// Selection errors from the shared legacy picker. Other errors keep the existing failure handling.
+const connectorReasons = { PLUGIN_SELECTION_UNAVAILABLE: "connector_not_found", PLUGIN_CONTEXT_MISSING: "connector_unconfirmed",
+  DRAFT_CHANGED: "connector_unconfirmed", TARGET_NOT_READY: "connector_unconfirmed" };
+const publicObservation = ({ requestId, delivery, phase, reason, evidence, recovery, resumes, chatUrl }) =>
+  ({ requestId, delivery, phase, ...(reason ? { reason } : {}), evidence, recovery, resumes, ...(chatUrl ? { chatUrl } : {}) });
+// Account cooldown after a rate limit: 5, 15, then 30 minutes until a response completes.
+const cooldownSteps = [5 * 60_000, 15 * 60_000, 30 * 60_000];
+const systemClock = { now: () => Date.now(), sleep: ms => delay(ms) };
 
 export class ChatSessionService {
   #home;
   #state;
   #pageFor;
   #readyMs;
+  #settleMs;
+  #clock;
+  // shortcut: cooldown lives in memory only, so a host restart forgets it; persist it beside chat-jobs-v1 if restarts hit limits.
+  #limits = 0;
+  #coolUntil = 0;
 
-  constructor({ home, lease, pageFor, readinessMs = 10_000 }) {
+  constructor({ home, lease, pageFor, readinessMs = 10_000, settleMs = 2_000, clock = systemClock }) {
     this.#home = home;
     this.#state = leaseState(lease);
     this.#pageFor = pageFor;
     if (!Number.isFinite(readinessMs) || readinessMs < 0 || readinessMs > 60_000) throw new Error("CHAT_READINESS_INVALID");
+    if (!Number.isFinite(settleMs) || settleMs < 0 || settleMs > 60_000) throw new Error("CHAT_SETTLE_INVALID");
     this.#readyMs = readinessMs;
+    this.#settleMs = settleMs;
+    this.#clock = clock;
   }
 
   status() {
-    return this.#state?.active ? { host: true } : { host: false, reason: "chat_host_busy" };
+    if (!this.#state?.active) return { host: false, reason: "chat_host_busy" };
+    const cooldownMs = this.#coolUntil - this.#clock.now();
+    return cooldownMs > 0 ? { host: true, reason: "chat_rate_limited", cooldownMs } : { host: true };
+  }
+
+  #noteLimit({ phase, reason }) {
+    if (phase === "complete") this.#limits = 0;
+    // A limit seen while still cooling is the same episode; it never extends the wait.
+    if ((phase !== "limited" && reason !== "rate_limited") || this.#clock.now() < this.#coolUntil) return;
+    this.#coolUntil = this.#clock.now() + cooldownSteps[Math.min(this.#limits, cooldownSteps.length - 1)];
+    this.#limits++;
   }
 
   // A non-owner may read the last atomic snapshot, never drive a page,
@@ -88,19 +116,24 @@ export class ChatSessionService {
     page?.assertActive?.();
   }
 
-  submit({ requestId, session, instruction, maxResumes }) {
+  submit({ requestId, session, instruction, maxResumes, connector: input }) {
+    // Snapshot once: validation, fingerprint, selection and send use the same values.
+    const connector = input && typeof input === "object" ? { name: input.name, appId: input.appId } : input;
     const mode = session?.mode;
     const chatUrl = mode === "continue" ? session.chatUrl : undefined;
     if (!["new", "temporary", "continue"].includes(mode) || (mode === "continue" && !conversationUrl(chatUrl)) ||
         typeof instruction !== "string" || !instruction.trim() || instruction.length > 250_000 ||
-        !Number.isSafeInteger(maxResumes) || maxResumes < 0) throw new Error("CHAT_REQUEST_INVALID");
+        !Number.isSafeInteger(maxResumes) || maxResumes < 0 || !validConnector(connector)) throw new Error("CHAT_REQUEST_INVALID");
     const startUrl = chatUrl ?? (origin + (mode === "temporary" ? "/?temporary-chat=true" : "/"));
-    const fingerprint = digest(JSON.stringify([mode, chatUrl, instruction, maxResumes]));
+    const fingerprint = digest(JSON.stringify([mode, chatUrl, instruction, maxResumes, ...(connector ? [connector.appId, connector.name] : [])]));
     return this.#run(requestId, async (existing, save) => {
       if (existing) {
         if (existing.fingerprint !== fingerprint) throw new Error("CHAT_REQUEST_CONFLICT");
         return publicObservation(await this.#settleUncertain(existing, save));
       }
+      // Not persisted: the same request ID may be submitted again after the cooldown.
+      if (this.status().cooldownMs) return publicObservation({ requestId, delivery: "not_sent", phase: "limited", reason: "cooldown",
+        evidence: "none", recovery: "none", resumes: 0, chatUrl });
       const record = { requestId, fingerprint, mode, marker: "[akra-chat:" + randomUUID() + "]", delivery: "not_sent",
         phase: "unknown", evidence: "none", recovery: "none", resumes: 0, maxResumes, chatUrl };
       // Reserve the ID before any page operation. A later submit never injects
@@ -111,29 +144,41 @@ export class ChatSessionService {
       try {
         page = await this.#pageFor(requestId);
         this.#assertActive(page);
-        await page.load(startUrl);
-        const deadline = Date.now() + this.#readyMs;
+        // A full load costs dozens of backend requests; stay when already in the conversation.
+        // New and temporary jobs always load, so earlier turns never block the bootstrap.
+        if (mode !== "continue" || await page.url() !== startUrl) await page.load(startUrl);
+        const deadline = this.#clock.now() + this.#readyMs;
         let ready;
         do {
           this.#assertActive(page);
           await page.focus();
           this.#assertActive(page);
           ready = await page.evaluate(chatDom, { action: "focus", marker: record.marker, expectedUrl: startUrl, bootstrap: mode !== "continue" });
-          if (ready.ready || ready.phase === "blocked" || Date.now() >= deadline) break;
-          await delay(Math.min(200, Math.max(0, deadline - Date.now())));
+          if (ready.ready || ["blocked", "limited"].includes(ready.phase) || this.#clock.now() >= deadline) break;
+          await this.#clock.sleep(Math.min(200, Math.max(0, deadline - this.#clock.now())));
         } while (true);
         if (!ready.ready) {
           record.phase = ready.phase ?? "unknown";
-          if (record.phase === "blocked" || record.phase === "load_failed") record.evidence = "dom";
+          if (ready.reason) record.reason = ready.reason;
+          if (["blocked", "limited", "load_failed"].includes(record.phase)) record.evidence = "dom";
+          this.#noteLimit(record);
+        } else if (connector && (record.reason = await this.#selectConnector(page, connector, startUrl))) {
+          // The draft is never inserted, so nothing can be sent.
         } else {
           this.#assertActive(page);
-          await page.insertText(draft);
+          // After a chip the marker needs its own line to stay observable.
+          await page.insertText(connector ? "\n" + draft : draft);
           // The durable write must precede the click, never the other way round.
           record.delivery = "sending";
           await save(record);
           this.#assertActive(page);
-          const sent = await page.evaluate(chatDom, { action: "send", marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue" });
+          const sent = await page.evaluate(chatDom, { action: "send", marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue", chip: connector });
           record.delivery = sent.clicked === true ? "host_acknowledged" : sent.clicked === false ? "not_sent" : "send_uncertain";
+          if (sent.clicked !== true && sent.phase) {
+            record.phase = sent.phase;
+            if (sent.reason) record.reason = sent.reason;
+            this.#noteLimit(sent);
+          }
         }
       } catch {
         if (record.delivery === "sending") record.delivery = "send_uncertain";
@@ -142,6 +187,23 @@ export class ChatSessionService {
       await save(record);
       return publicObservation(record);
     });
+  }
+
+  // Reuses the legacy mention picker on the idle composer. Returns a reason when the chip is not confirmed.
+  async #selectConnector(page, connector, expectedUrl) {
+    const { turnId } = await page.evaluate(continuationDom, { expectedUrl });
+    // allowStopped accepts any idle last turn (or none), not only a failed one.
+    const args = { expectedUrl, expectedTurnId: turnId, allowStopped: true, menuOnly: true };
+    try {
+      await selectPlugins({
+        read: (action, extra) => page.evaluate(continuationDom, { ...args, action, ...extra }),
+        insertText: text => page.insertText(text),
+        assertActive: () => this.#assertActive(page),
+      }, [connector]);
+    } catch (error) {
+      if (!Object.hasOwn(connectorReasons, error.message)) throw error;
+      return connectorReasons[error.message];
+    }
   }
 
   async #settleUncertain(record, save) {
@@ -163,10 +225,25 @@ export class ChatSessionService {
     return page.evaluate(chatDom, { action: "observe", marker: record.marker, expectedUrl: url });
   }
 
+  // Complete only when a second look after the settle time shows the same finished answer.
+  async #settle(page, record, first) {
+    if (first.phase !== "complete" || !this.#settleMs) return first;
+    await this.#clock.sleep(this.#settleMs);
+    const second = await this.#sample(page, record, false).catch(() => ({ phase: "load_failed" }));
+    // The first look already proved delivery and its URL; keep them for recovery, never its result.
+    const next = { ...second, markerObserved: first.markerObserved || second.markerObserved,
+      assistantProgress: first.assistantProgress || second.assistantProgress, chatUrl: second.chatUrl ?? first.chatUrl };
+    if (next.phase !== "complete" || next.result === first.result) return next;
+    const { result: _changed, ...changed } = next;
+    return { ...changed, phase: "running" };
+  }
+
   async #observe(page, record, save, recover) {
     const apply = observation => {
       record.phase = observation.phase;
-      record.evidence = observation.markerObserved || observation.phase === "blocked" ? "dom" : "none";
+      record.reason = observation.reason;
+      this.#noteLimit(observation);
+      record.evidence = observation.markerObserved || ["blocked", "limited"].includes(observation.phase) ? "dom" : "none";
       if (observation.markerObserved) {
         record.delivery = observation.assistantProgress || record.delivery === "progress_observed" ? "progress_observed" : "message_observed";
         if (record.mode !== "temporary" && conversationUrl(observation.chatUrl)) record.chatUrl = observation.chatUrl;
@@ -174,7 +251,7 @@ export class ChatSessionService {
       if (observation.result) record.result = observation.result;
       if (observation.phase === "complete") record.recovery = "none";
     };
-    let current = await this.#sample(page, record, true).catch(() => ({ phase: "load_failed" }));
+    let current = await this.#settle(page, record, await this.#sample(page, record, true).catch(() => ({ phase: "load_failed" })));
     apply(current);
     if (recover && ["load_failed", "disconnected"].includes(current.phase)) {
       if (!record.chatUrl || record.resumes >= record.maxResumes) record.recovery = "exhausted";
@@ -185,7 +262,7 @@ export class ChatSessionService {
         try {
           this.#assertActive(page);
           await page.load(record.chatUrl);
-          current = await this.#sample(page, record, false);
+          current = await this.#settle(page, record, await this.#sample(page, record, false));
         } catch { current = { phase: "load_failed" }; }
         apply(current);
         record.recovery = ["load_failed", "disconnected"].includes(current.phase)

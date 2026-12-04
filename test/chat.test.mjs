@@ -16,15 +16,16 @@ async function harness(t) {
   t.after(() => rm(home, { force: true, recursive: true }));
   const lease = await acquireHostLease(home);
   let url = "about:blank", draft, clicks = 0, loads = [], sample = { phase: "unknown" }, lost = false, blocked = false;
-  let active = true;
+  let active = true, focusReply = null, onSleep = () => {}, onLoad = () => {};
+  const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; onSleep(); } };
   const page = {
     url: () => url,
-    load: async value => { loads.push(value); url = value; },
+    load: async value => { loads.push(value); url = value; onLoad(); },
     focus: () => {},
     assertActive: () => { if (!active) throw new Error("TAKEOVER"); },
     insertText: text => { draft = text; },
     async evaluate(_fn, args) {
-      if (args.action === "focus") return blocked ? { phase: "blocked" } : { ready: true };
+      if (args.action === "focus") return focusReply ?? (blocked ? { phase: "blocked" } : { ready: true });
       if (args.action === "send") {
         assert.equal(draft, args.draft);
         assert.match(draft, /^\[akra-chat:[a-f0-9-]+\]\n\nfixture$/);
@@ -36,8 +37,9 @@ async function harness(t) {
       return sample;
     },
   };
-  const make = current => new ChatSessionService({ home, lease: current, pageFor: () => page, readinessMs: 0 });
-  return { home, lease, make, get clicks() { return clicks; }, loads,
+  const make = (current, options) => new ChatSessionService({ home, lease: current, pageFor: () => page, readinessMs: 0, ...options });
+  return { home, lease, make, clock, get clicks() { return clicks; }, loads,
+    focus(reply) { focusReply = reply; }, onSleep(callback) { onSleep = callback; }, onLoad(callback) { onLoad = callback; },
     sample(next, at = conversation) { sample = next; url = at; },
     lose() { lost = true; }, block() { blocked = true; }, takeOver() { active = false; } };
 }
@@ -117,6 +119,123 @@ test("temporary mode uses its own URL, and login and takeover send zero times", 
   await host.submit({ ...request, requestId: "takeover" });
   assert.equal(f.clicks, 0);
   assert.equal(f.loads.length, 1);
+});
+
+test("a rate limit cools the account down 5, 15, then 30 minutes without touching the page", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease, { clock: f.clock, settleMs: 0 });
+  const minutes = 60_000;
+  f.focus({ ready: false, phase: "limited", reason: "rate_limited" });
+  const limited = await host.submit(request);
+  assert.deepEqual([limited.delivery, limited.phase, limited.reason], ["not_sent", "limited", "rate_limited"]);
+  assert.deepEqual(host.status(), { host: true, reason: "chat_rate_limited", cooldownMs: 5 * minutes });
+  f.focus(null);
+  const loads = f.loads.length;
+  const cooling = await host.submit({ ...request, requestId: "later" });
+  assert.deepEqual([cooling.delivery, cooling.phase, cooling.reason], ["not_sent", "limited", "cooldown"]);
+  assert.equal(f.loads.length, loads);
+  f.clock.at += 5 * minutes;
+  assert.deepEqual(host.status(), { host: true });
+  f.focus({ ready: false, phase: "limited", reason: "rate_limited" });
+  await host.submit({ ...request, requestId: "again" });
+  assert.equal(host.status().cooldownMs, 15 * minutes);
+  f.clock.at += 15 * minutes;
+  await host.submit({ ...request, requestId: "third" });
+  assert.equal(host.status().cooldownMs, 30 * minutes);
+  f.clock.at += 30 * minutes;
+  await host.submit({ ...request, requestId: "fourth" });
+  assert.equal(host.status().cooldownMs, 30 * minutes);
+  // After the wait the same request ID sends, and a finished answer resets the steps.
+  f.clock.at += 30 * minutes;
+  f.focus(null);
+  assert.equal((await host.submit({ ...request, requestId: "later" })).delivery, "host_acknowledged");
+  assert.equal(f.clicks, 1);
+  f.sample({ phase: "complete", markerObserved: true, result: "answer" });
+  assert.equal((await host.observe("later")).phase, "complete");
+  await host.submit({ ...request, requestId: "after" });
+  f.sample({ phase: "limited", reason: "rate_limited" });
+  assert.equal((await host.observe("after")).reason, "rate_limited");
+  assert.equal(host.status().cooldownMs, 5 * minutes);
+});
+
+test("consecutive sends to the open conversation do not reload it", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease);
+  f.sample({ phase: "unknown" }, conversation);
+  const session = { mode: "continue", chatUrl: conversation };
+  await host.submit({ ...request, session });
+  await host.submit({ ...request, requestId: "next", session });
+  assert.deepEqual(f.loads, []);
+  assert.equal(f.clicks, 2);
+});
+
+test("an answer is complete only when it stays the same through the settle time", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease, { clock: f.clock, settleMs: 2_000 });
+  await host.submit(request);
+  f.sample({ phase: "complete", markerObserved: true, result: "part" });
+  f.onSleep(() => f.sample({ phase: "complete", markerObserved: true, result: "part and more" }));
+  assert.equal((await host.observe("job")).phase, "running");
+  assert.equal(await host.readResult("job"), null);
+  f.onSleep(() => {});
+  assert.equal((await host.observe("job")).phase, "complete");
+  assert.equal(await host.readResult("job"), "part and more");
+  assert.equal(f.clock.at, 4_000);
+});
+
+test("a second temporary job on the same URL starts from a fresh load", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease);
+  const temporary = "https://chatgpt.com/?temporary-chat=true";
+  f.sample({ phase: "unknown" }, temporary);
+  await host.submit({ ...request, session: { mode: "temporary" } });
+  await host.submit({ ...request, requestId: "next", session: { mode: "temporary" } });
+  assert.deepEqual(f.loads, [temporary, temporary]);
+});
+
+test("a completion seen after a recovery load also waits for the settle time", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease, { clock: f.clock, settleMs: 2_000 });
+  await host.submit({ ...request, session: { mode: "continue", chatUrl: conversation } });
+  f.sample({ phase: "disconnected", markerObserved: true, chatUrl: conversation });
+  f.onLoad(() => f.sample({ phase: "complete", markerObserved: true, result: "part", chatUrl: conversation }));
+  f.onSleep(() => f.sample({ phase: "complete", markerObserved: true, result: "part and more", chatUrl: conversation }));
+  assert.equal((await host.observe("job")).phase, "running");
+  assert.equal(await host.readResult("job"), null);
+});
+
+test("a failure during the settle time keeps the first sample's conversation URL for recovery", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease, { clock: f.clock, settleMs: 2_000 });
+  await host.submit(request);
+  f.sample({ phase: "complete", markerObserved: true, result: "answer", chatUrl: conversation });
+  f.onSleep(() => f.sample({ phase: "disconnected" }));
+  f.onLoad(() => f.sample({ phase: "running", markerObserved: true, chatUrl: conversation }));
+  const observed = await host.observe("job");
+  assert.deepEqual([observed.phase, observed.recovery, observed.resumes, observed.chatUrl], ["running", "none", 1, conversation]);
+  assert.equal(await host.readResult("job"), null);
+});
+
+test("a limit seen after delivery keeps the conversation URL for a later recovery", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease, { clock: f.clock, settleMs: 0 });
+  await host.submit(request);
+  f.sample({ phase: "limited", reason: "rate_limited", markerObserved: true, assistantProgress: true, chatUrl: conversation });
+  const limited = await host.observe("job");
+  assert.deepEqual([limited.phase, limited.delivery, limited.chatUrl], ["limited", "progress_observed", conversation]);
+  f.sample({ phase: "unknown" }, "about:blank");
+  f.onLoad(() => f.sample({ phase: "running", markerObserved: true, chatUrl: conversation }));
+  const recovered = await host.observe("job");
+  assert.deepEqual([recovered.phase, recovered.recovery], ["running", "none"]);
+  assert.equal(f.loads.at(-1), conversation);
+});
+
+test("a Work conversation is refused with its reason and nothing is sent", async t => {
+  const f = await harness(t);
+  f.focus({ ready: false, clicked: false, phase: "blocked", reason: "work_mode" });
+  const refused = await f.make(f.lease).submit({ ...request, session: { mode: "continue", chatUrl: conversation } });
+  assert.deepEqual([refused.delivery, refused.phase, refused.reason, refused.evidence], ["not_sent", "blocked", "work_mode", "dom"]);
+  assert.equal(f.clicks, 0);
 });
 
 test("shipped JavaScript imports no Electron and npm installs no browser or native dependencies", async () => {

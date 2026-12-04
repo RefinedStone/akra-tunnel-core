@@ -1,7 +1,7 @@
 {
   "name": "akra-tunnel-core",
-  "version": "0.1.2",
-  "description": "Host-independent Akra Tunnel text chat and page kit",
+  "version": "0.2.2",
+  "description": "Host-independent Akra Tunnel chat, MCP discovery and activity contracts",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -16,7 +16,16 @@
       "types": "./tunnel.d.ts",
       "default": "./tunnel.mjs"
     },
-    "./legacy": "./legacy/index.mjs"
+    "./legacy": "./legacy/index.mjs",
+    "./protocol": {
+      "types": "./protocol.d.mts",
+      "default": "./protocol.mjs"
+    },
+    "./activity": {
+      "types": "./activity.d.mts",
+      "default": "./activity.mjs"
+    },
+    "./legacy/continuation-push": "./legacy/continuation-push.mjs"
   },
   "files": [
     "chat.d.ts",
@@ -34,14 +43,19 @@
     "legacy/continuation-input.mjs",
     "legacy/continuation-push.mjs",
     "legacy/index.mjs",
-    "THIRD_PARTY_NOTICES.md"
+    "THIRD_PARTY_NOTICES.md",
+    "protocol.d.mts",
+    "protocol.mjs",
+    "activity.d.mts",
+    "activity.mjs"
   ],
   "scripts": {
     "test": "node --test",
     "verify": "npm run typecheck && npm test",
-    "typecheck": "tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext chat.d.ts tunnel.d.ts"
+    "typecheck": "tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext chat.d.ts tunnel.d.ts protocol.d.mts activity.d.mts"
   },
   "devDependencies": {
+    "jsdom": "29.1.1",
     "typescript": "5.9.3"
   }
 }

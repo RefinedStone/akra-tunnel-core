@@ -1,6 +1,13 @@
+export const TUNNEL_RUNTIME_SCHEMA_VERSION: 24;
+
+export function installedCoreContractSha256(runtimeRoot: string): Promise<string>;
+
 export interface TunnelRuntimeStatusOptions {
   readonly manifestPath: string;
-  readonly schemaVersion: number;
+  /** For installed agents, also check the schema-specific local core package. */
+  readonly verifyInstalledCore?: boolean;
+  /** When omitted, verify any manifest schema supported by this reader. */
+  readonly schemaVersion?: number;
   readonly artifacts: Readonly<Record<string, string>>;
 }
 
