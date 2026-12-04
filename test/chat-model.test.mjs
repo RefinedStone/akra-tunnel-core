@@ -15,18 +15,20 @@ const connector = { name: "Akra Tunnel", appId: "asdk_app_tunnel" };
 
 // Runs the shipped page functions in a behavioral picker fixture. No real page, account or model turn is used.
 // CDP input lands where its point hits: each element has its own 10px column.
-async function harness(t, variant, { cdp = true, options = {} } = {}) {
+async function harness(t, variant, { cdp = true, options = {}, hooks = {} } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "akra-core-model-"));
   t.after(() => rm(home, { force: true, recursive: true }));
   const lease = await acquireHostLease(home);
-  const { window } = new JSDOM(fixtures[variant], { url: "https://chatgpt.com/", runScripts: "dangerously" });
+  const dom = new JSDOM(fixtures[variant], { url: "https://chatgpt.com/", runScripts: "dangerously" });
+  const { window } = dom;
   t.after(() => window.close());
   const { document } = window;
   const all = () => [...document.querySelectorAll("*")];
   window.HTMLElement.prototype.getBoundingClientRect = function () { return { width: 10, height: 10, left: all().indexOf(this) * 10, top: 0 }; };
   document.elementFromPoint = x => all()[Math.floor(x / 10)] ?? null;
   const composer = document.querySelector("#prompt-textarea");
-  const state = { sends: 0, inserted: [], input: [] };
+  const state = { sends: 0, inserted: [], input: [], events: [], keyTargets: [], loads: [], takeover: false, gated: false };
+  document.addEventListener("keydown", event => state.keyTargets.push({ key: event.key, id: event.target.id }), { capture: true });
   document.execCommand = (command, _show, value) => {
     assert.equal(command, "insertText");
     state.inserted.push(value);
@@ -45,12 +47,17 @@ async function harness(t, variant, { cdp = true, options = {} } = {}) {
     document.body.append(turn);
   });
   const page = {
-    url: () => window.location.href,
-    load: async url => assert.equal(url, "https://chatgpt.com/"),
+    url() { const url = window.location.href; hooks.afterUrl?.({ state, dom, window, document }); return url; },
+    load: async url => { state.loads.push(url); assert.equal(url, "https://chatgpt.com/"); },
     focus: () => {},
+    assertActive() { if (state.takeover) throw new Error("PAGE_TAKEOVER"); },
     insertText: text => { state.inserted.push(text); composer.append(text); },
     // The result is serialized, as it crosses from the renderer.
-    evaluate: async (fn, args) => JSON.parse(JSON.stringify(window.eval(`(${fn})(${JSON.stringify(args)})`))),
+    evaluate: async (fn, args) => {
+      const result = JSON.parse(JSON.stringify(window.eval(`(${fn})(${JSON.stringify(args)})`)));
+      await hooks.afterEvaluate?.({ fn, args, result, dom, window, document, state });
+      return result;
+    },
   };
   if (cdp) page.cdp = { attached: false, on() {},
     attach() { state.input.push("attach"); this.attached = true; },
@@ -58,16 +65,18 @@ async function harness(t, variant, { cdp = true, options = {} } = {}) {
     async sendCommand(method, params) {
       if (!this.attached) throw new Error("NOT_ATTACHED");
       state.input.push([method, params.type, params.key].filter(Boolean).join(":"));
+      state.events.push({ method, type: params.type, key: params.key, url: window.location.href, takeover: state.takeover, gated: state.gated });
       if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") document.elementFromPoint(params.x, params.y)?.click();
       if (method === "Input.dispatchKeyEvent" && params.type === "keyDown") {
         (document.activeElement ?? document.body).dispatchEvent(new window.KeyboardEvent("keydown", { key: params.key, bubbles: true }));
       }
+      await hooks.afterCommand?.({ method, params, dom, window, document, state });
     } };
   const host = new ChatSessionService({ home, lease, pageFor: () => page, readinessMs: 0, ...options });
   const picked = () => [...document.querySelectorAll('[role="menuitemradio"]')].findIndex(row => row.getAttribute("aria-checked") === "true") + 1;
   const level = () => Number(document.querySelector('[role="slider"]').getAttribute("aria-valuenow"));
   const open = () => !document.querySelector('[role="menu"]').hidden;
-  return { host, state, window, picked, level, open };
+  return { host, state, window, picked, level, open, dom, page, home, lease };
 }
 
 // Every CDP command is a mouse event or an arrow or Escape key. Text never goes through CDP input.
@@ -184,4 +193,135 @@ test("models() waits within readinessMs for a picker that mounts late, and gives
   control.remove();
   assert.equal(await f.host.models("list"), null);
   assert.equal(clock.at, 1_400);
+});
+
+const otherConversation = "https://chatgpt.com/c/00000000-0000-4000-8000-000000000002";
+for (const trigger of ["mouseMoved", "mousePressed"]) {
+  test("picker mouse input stops after navigation at " + trigger, async t => {
+    let changed = false;
+    const f = await harness(t, "dropdown", { hooks: { afterCommand({ params, dom }) {
+      if (!changed && params.type === trigger) { changed = true; dom.reconfigure({ url: otherConversation }); }
+    } } });
+    const choice = { ...request, model: "model-switcher-gpt-6-thinking" };
+    const result = await f.host.submit(choice);
+    assert.ok(changed);
+    assert.equal(result.delivery, "not_sent");
+    assert.deepEqual(f.state.events.filter(event => event.url !== "https://chatgpt.com/"), []);
+    const before = f.state.events.length;
+    await f.host.submit(choice);
+    assert.equal(f.state.events.length, before);
+    assert.equal(f.state.inserted.length, 0);
+  });
+}
+test("a replaced or covered picker target at the same point cannot click another action", async t => {
+  for (const replacement of ["overlay", "clone"]) {
+    let changed = false, wrongClicks = 0;
+    const f = await harness(t, "dropdown", { hooks: { afterCommand({ params, document }) {
+      if (changed || params.type !== "mouseMoved") return;
+      changed = true;
+      const control = document.querySelector("#switcher");
+      const wrong = replacement === "clone" ? control.cloneNode(true) : document.createElement("button");
+      wrong.addEventListener("click", () => wrongClicks++);
+      if (replacement === "clone") control.replaceWith(wrong);
+      else { document.body.append(wrong); document.elementFromPoint = () => wrong; }
+    } } });
+    const choice = { ...request, model: "model-switcher-gpt-6-thinking" };
+    const result = await f.host.submit(choice);
+    assert.ok(changed);
+    assert.equal(wrongClicks, 0, replacement);
+    assert.equal(result.delivery, "not_sent");
+    const before = f.state.events.length;
+    await f.host.submit(choice);
+    assert.equal(f.state.events.length, before);
+  }
+});
+test("effort key release stops after navigation", async t => {
+  let changed = false;
+  const f = await harness(t, "dropdown", { hooks: { afterCommand({ params, dom }) {
+    if (!changed && params.type === "keyDown" && params.key === "ArrowRight") {
+      changed = true; dom.reconfigure({ url: otherConversation });
+    }
+  } } });
+  const result = await f.host.submit({ ...request, effort: 2 });
+  assert.ok(changed);
+  assert.equal(result.delivery, "not_sent");
+  assert.deepEqual(f.state.events.filter(event => event.url !== "https://chatgpt.com/"), []);
+});
+test("effort keys require the original focused slider owner", async t => {
+  let changed = false;
+  const f = await harness(t, "dropdown", { hooks: { afterEvaluate({ args, document }) {
+    if (!changed && args.action === "focus_effort") {
+      changed = true;
+      const wrong = document.createElement("button"); wrong.id = "different-focus"; document.body.append(wrong); wrong.focus();
+    }
+  } } });
+  const result = await f.host.submit({ ...request, effort: 2 });
+  assert.ok(changed);
+  assert.equal(result.delivery, "not_sent");
+  assert.deepEqual(f.state.keyTargets.filter(entry => entry.key !== "Escape"), []);
+});
+for (const trigger of ["mouseMoved", "mousePressed", "keyDown"]) {
+  test("takeover stops picker input after " + trigger, async t => {
+    let changed = false;
+    const f = await harness(t, "dropdown", { hooks: { afterCommand({ params, state }) {
+      if (!changed && params.type === trigger) { changed = true; state.takeover = true; }
+    } } });
+    const choice = { ...request, effort: 2 };
+    const result = await f.host.submit(choice);
+    assert.ok(changed);
+    assert.equal(result.delivery, "not_sent");
+    assert.deepEqual(f.state.events.filter(event => event.takeover), []);
+    const before = f.state.events.length;
+    await f.host.submit(choice);
+    assert.equal(f.state.events.length, before);
+  });
+}
+const showWorkGate = ({ document, state }) => {
+  state.gated = true;
+  document.body.insertAdjacentHTML("beforeend", '<section><button>Stay in Chat 24</button><button>Continue in Work <kbd>Return</kbd></button></section>');
+};
+for (const trigger of ["mouseMoved", "mousePressed", "keyDown", "focus_effort"]) {
+  test("a same-URL Work card stops picker input after " + trigger, async t => {
+    const hooks = {
+      afterCommand(context) { if (!context.state.gated && context.params.type === trigger) showWorkGate(context); },
+      afterEvaluate(context) { if (!context.state.gated && context.args.action === trigger) showWorkGate(context); },
+    };
+    const f = await harness(t, "dropdown", { hooks });
+    const choice = { ...request, effort: 2 };
+    const result = await f.host.submit(choice);
+    assert.equal(f.state.gated, true);
+    assert.deepEqual([result.delivery, result.phase, result.reason], ["not_sent", "blocked", "chat_work_handoff"]);
+    assert.deepEqual(f.state.events.filter(event => event.gated), []);
+    assert.equal(f.state.inserted.length, 0);
+    const before = f.state.events.length;
+    await f.host.submit(choice);
+    assert.equal(f.state.events.length, before);
+  });
+}
+test("models respects lease ownership, page gates and takeover before navigation", async t => {
+  const f = await harness(t, "dropdown");
+  let pages = 0;
+  const foreignHost = new ChatSessionService({ home: f.home, pageFor() { pages++; return f.page; } });
+  await assert.rejects(foreignHost.models("listing"), /CHAT_HOST_BUSY/);
+  await f.lease.release();
+  await assert.rejects(f.host.models("listing"), /CHAT_HOST_BUSY/);
+  assert.equal(pages, 0);
+  assert.deepEqual(f.state.input, []);
+  const g = await harness(t, "dropdown");
+  showWorkGate({ document: g.window.document, state: g.state });
+  assert.equal(await g.host.models("listing"), null);
+  assert.deepEqual(g.state.events, []);
+  const h = await harness(t, "dropdown", { hooks: { afterUrl({ state }) { state.takeover = true; } } });
+  h.dom.reconfigure({ url: "https://example.invalid/" });
+  await assert.rejects(h.host.models("listing"), /PAGE_TAKEOVER/);
+  assert.deepEqual(h.state.loads, []);
+});
+test("models stops after picker navigation and never sends a closing key to another conversation", async t => {
+  let changed = false;
+  const f = await harness(t, "dropdown", { hooks: { afterCommand({ params, dom }) {
+    if (!changed && params.type === "mouseMoved") { changed = true; dom.reconfigure({ url: otherConversation }); }
+  } } });
+  assert.equal(await f.host.models("listing"), null);
+  assert.ok(changed);
+  assert.deepEqual(f.state.events.filter(event => event.url !== "https://chatgpt.com/"), []);
 });

@@ -196,7 +196,7 @@ export class ChatSessionService {
           if (ready.reason) record.reason = ready.reason;
           if (["blocked", "limited", "load_failed"].includes(record.phase)) record.evidence = "dom";
           this.#noteLimit(record);
-        } else if (choice && (record.reason = await this.#selectModel(page, choice, startUrl, !!connector, focus))) {
+        } else if (choice && (record.reason = await this.#selectModel(page, choice, startUrl, !!connector, focus, record.marker))) {
           // Nothing is typed before the choice is confirmed, so nothing can be sent.
         } else if (connector && (record.reason = await this.#selectConnector(page, connector, startUrl, record.marker))) {
           // The draft is never inserted, so nothing can be sent.
@@ -329,99 +329,122 @@ export class ChatSessionService {
 
   // Picks the model row and effort level with trusted input, confirms both in one read and closes the picker.
   // Returns a reason when the choice is not confirmed; then nothing is typed or sent.
-  async #selectModel(page, choice, expectedUrl, tools, focus) {
+  async #selectModel(page, choice, expectedUrl, tools, focus, marker) {
     if (!page.cdp) return "model_unavailable";
-    this.#assertActive(page);
-    if (!page.cdp.isAttached()) page.cdp.attach("1.3");
-    const reason = await this.#pick(page, choice, expectedUrl, tools);
-    if (!(await this.#closePicker(page, expectedUrl))) return reason ?? "model_unconfirmed";
-    if (reason) return reason;
-    // The picker took the focus; the draft goes back into the empty composer.
-    return (await focus()).ready ? undefined : "model_unconfirmed";
+    const context = { expectedUrl, marker };
+    try {
+      this.#assertActive(page);
+      if (!page.cdp.isAttached()) await page.cdp.attach("1.3");
+      if (!page.cdp.isAttached()) return "model_unavailable";
+      const reason = await this.#pick(page, choice, context, tools);
+      if (!(await this.#closePicker(page, context))) return reason ?? "model_unconfirmed";
+      if (reason) return reason;
+      // The picker took the focus; the draft goes back into the empty composer.
+      return (await focus()).ready ? undefined : "model_unconfirmed";
+    } catch (error) {
+      if (error.message === "CHAT_PICKER_CHANGED") return "model_unconfirmed";
+      throw error;
+    }
   }
 
-  async #pick(page, { model, effort }, expectedUrl, tools) {
-    let state = await this.#openPicker(page, expectedUrl);
+  async #pick(page, { model, effort }, context, tools) {
+    let state = await this.#openPicker(page, context);
     if (!state) return "model_unavailable";
     const row = next => next?.rows?.find(item => item.id === model);
     if (model !== undefined && !row(state)) return "model_unavailable";
     if (model !== undefined && !row(state).selected) {
       // A power picker keeps its rows behind a view toggle.
       if (!row(state).point && state.toggle) {
-        await this.#click(page, state.toggle);
-        state = await this.#until(page, expectedUrl, next => !!row(next)?.point);
+        await this.#click(page, context, state.toggle, next => next.toggle);
+        state = await this.#until(page, context, next => !!row(next)?.point);
       }
       if (!row(state)?.point) return "model_unavailable";
-      await this.#click(page, row(state).point);
+      await this.#click(page, context, row(state).point, next => row(next)?.point);
       // Some menus close on a pick; reopen them to confirm the row and reach the effort.
-      state = await this.#until(page, expectedUrl, next => next.open === false || !!row(next)?.selected);
-      if (state?.open === false) state = await this.#openPicker(page, expectedUrl);
+      state = await this.#until(page, context, next => next.open === false || !!row(next)?.selected);
+      if (state?.open === false) state = await this.#openPicker(page, context);
       if (!row(state)?.selected) return "model_unconfirmed";
     }
     if (effort !== undefined) {
-      state = await this.#until(page, expectedUrl, next => !!next.effort);
+      state = await this.#until(page, context, next => !!next.effort);
       const level = state?.effort;
       if (!level || effort < level.min || effort > level.max || !level.available[effort - level.min]) return "model_unavailable";
-      if (level.value !== effort && !(await this.#read(page, expectedUrl, "focus_effort")).focused) return "model_unconfirmed";
+      if (level.value !== effort) {
+        const focused = await this.#read(page, context, "focus_effort");
+        if (!focused.focused || focused.targetId !== level.targetId) return "model_unconfirmed";
+      }
       // One key per step, each read back: the slider moves by position, never by a level name.
       while (state.effort.value !== effort) {
         const from = state.effort.value, to = from + (effort > from ? 1 : -1);
-        await this.#key(page, to > from ? "ArrowRight" : "ArrowLeft");
-        state = await this.#until(page, expectedUrl, next => next.effort?.value !== from);
+        await this.#key(page, context, to > from ? "ArrowRight" : "ArrowLeft", { targetId: state.effort.targetId, from });
+        state = await this.#until(page, context, next => next.effort?.value !== from);
         if (state?.effort?.value !== to) return "model_unconfirmed";
       }
     }
     // Both parts of the choice are confirmed together in one last read.
-    state = await this.#read(page, expectedUrl);
+    state = await this.#read(page, context);
     const chosen = state.rows?.find(item => item.selected);
     if (!state.open || (model !== undefined && chosen?.id !== model) || (effort !== undefined && state.effort?.value !== effort)) return "model_unconfirmed";
     // Q-37-6: Pro only for turns without tools.
     // shortcut: Pro is recognized by its visible label only for this refusal, so a renamed Pro passes it; use a structural mark once the page has one.
-    if (tools && /\bpro\b/i.test(`${chosen?.label ?? ""} ${state.effort?.label ?? ""}`)) return "model_unavailable";
+    if (tools && /\bpro\b/i.test((chosen?.label ?? "") + " " + (state.effort?.label ?? ""))) return "model_unavailable";
   }
 
-  async #read(page, expectedUrl, action = "read") {
+  async #read(page, context, action = "read") {
     this.#assertActive(page);
-    return page.evaluate(pickerDom, { action, expectedUrl });
+    if (await page.url() !== context.expectedUrl) throw new Error("CHAT_PICKER_CHANGED");
+    await this.#assertChatInput(page, context.marker, context.expectedUrl);
+    this.#assertActive(page);
+    return page.evaluate(pickerDom, { action, expectedUrl: context.expectedUrl });
   }
 
-  // Reads the picker until `test` passes, or null after the readiness time.
-  async #until(page, expectedUrl, test) {
+  // Reads the picker until the condition passes, or null after the readiness time.
+  async #until(page, context, test) {
     const deadline = this.#clock.now() + this.#readyMs;
     do {
-      const state = await this.#read(page, expectedUrl);
+      const state = await this.#read(page, context);
       if (test(state)) return state;
       if (this.#clock.now() >= deadline) return null;
       await this.#clock.sleep(Math.min(200, Math.max(0, deadline - this.#clock.now())));
     } while (true);
   }
 
-  async #openPicker(page, expectedUrl) {
+  async #openPicker(page, context) {
     // A fresh or hydrating page mounts the picker late; wait for it within the readiness time.
-    const state = await this.#until(page, expectedUrl, next => next.open === true || !!next.control);
+    const state = await this.#until(page, context, next => next.open === true || !!next.control);
     if (!state) return null;
     if (state.open) return state;
-    await this.#click(page, state.control);
-    return this.#until(page, expectedUrl, next => next.open === true);
+    await this.#click(page, context, state.control, next => !next.open && next.control);
+    return this.#until(page, context, next => next.open === true);
   }
 
   // False when the picker stays open.
-  async #closePicker(page, expectedUrl) {
-    if (!(await this.#read(page, expectedUrl)).open) return true;
-    await this.#key(page, "Escape");
-    return !!(await this.#until(page, expectedUrl, next => next.open !== true));
+  async #closePicker(page, context) {
+    const state = await this.#read(page, context);
+    if (!state.open) return true;
+    await this.#key(page, context, "Escape", { menuId: state.menuId, controlId: state.control?.targetId });
+    return !!(await this.#until(page, context, next => next.open !== true));
   }
 
-  async #click(page, { x, y }) {
+  async #click(page, context, { x, y, targetId }, target) {
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+      const current = target(await this.#read(page, context));
+      if (!current || current.targetId !== targetId || current.x !== x || current.y !== y ||
+          await page.url() !== context.expectedUrl) throw new Error("CHAT_PICKER_CHANGED");
       this.#assertActive(page);
       await page.cdp.sendCommand("Input.dispatchMouseEvent", type === "mouseMoved" ? { type, x, y } : { type, x, y, button: "left", clickCount: 1 });
     }
   }
 
-  // Arrow and Escape keys only; text never goes through CDP input.
-  async #key(page, key) {
+  // Arrow and Escape keys only; each dispatch stays bound to its picker and focused effort owner.
+  async #key(page, context, key, target) {
     for (const type of ["keyDown", "keyUp"]) {
+      const state = await this.#read(page, context);
+      const matches = key === "Escape"
+        ? state.control?.targetId === target.controlId && (state.open ? state.menuId === target.menuId : type === "keyUp")
+        : state.open && state.effort?.targetId === target.targetId && state.effort.focused &&
+          (type === "keyUp" || state.effort.value === target.from);
+      if (!matches || await page.url() !== context.expectedUrl) throw new Error("CHAT_PICKER_CHANGED");
       this.#assertActive(page);
       await page.cdp.sendCommand("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: keyCodes[key] });
     }
@@ -429,21 +452,30 @@ export class ChatSessionService {
 
   // Reads the selectable model rows and effort levels on the request's page. It clicks only to open and close the picker.
   models(requestId) {
-    return this.#run(requestId, async () => {
+    return this.#run(requestId, async record => {
       const page = await this.#pageFor(requestId);
       if (!page.cdp) return null;
       this.#assertActive(page);
-      if (!page.cdp.isAttached()) page.cdp.attach("1.3");
-      if (!String(await page.url()).startsWith(origin + "/")) await page.load(origin + "/");
-      const expectedUrl = await page.url();
-      const state = await this.#openPicker(page, expectedUrl);
-      if (!(await this.#closePicker(page, expectedUrl)) || !state) return null;
-      const effort = state.effort;
-      return {
-        models: state.rows.map(({ id, label, selected }) => ({ id, label, selected })),
-        efforts: effort ? effort.available.map((available, index) => ({ value: effort.min + index, available, selected: effort.min + index === effort.value,
-          ...(effort.min + index === effort.value && effort.label ? { label: effort.label } : {}) })) : [],
-      };
+      if (!page.cdp.isAttached()) await page.cdp.attach("1.3");
+      if (!page.cdp.isAttached()) return null;
+      const currentUrl = await page.url();
+      this.#assertActive(page);
+      if (!String(currentUrl).startsWith(origin + "/")) await page.load(origin + "/");
+      this.#assertActive(page);
+      const context = { expectedUrl: await page.url(), marker: record?.marker };
+      try {
+        const state = await this.#openPicker(page, context);
+        if (!(await this.#closePicker(page, context)) || !state) return null;
+        const effort = state.effort;
+        return {
+          models: state.rows.map(({ id, label, selected }) => ({ id, label, selected })),
+          efforts: effort ? effort.available.map((available, index) => ({ value: effort.min + index, available, selected: effort.min + index === effort.value,
+            ...(effort.min + index === effort.value && effort.label ? { label: effort.label } : {}) })) : [],
+        };
+      } catch (error) {
+        if (error.message === "CHAT_PICKER_CHANGED" || error.chatObservation) return null;
+        throw error;
+      }
     });
   }
 

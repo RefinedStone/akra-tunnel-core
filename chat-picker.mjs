@@ -15,11 +15,18 @@ export function pickerDom({ action, expectedUrl }) {
     const box = node.getBoundingClientRect();
     return box.width > 0 && box.height > 0;
   };
+  // A redraw can replace a node without moving its point or changing its attributes.
+  const identities = globalThis[Symbol.for("akra.chat.pickerTargets")] ??= new WeakMap();
+  const identity = node => {
+    if (!node) return null;
+    if (!identities.has(node)) identities.set(node, crypto.randomUUID());
+    return identities.get(node);
+  };
   // A point is given only when the element itself is on top at its centre.
   const point = node => {
     if (!node || !shown(node)) return null;
     const box = node.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
-    return node.contains(document.elementFromPoint?.(x, y) ?? null) ? { x, y } : null;
+    return node.contains(document.elementFromPoint?.(x, y) ?? null) ? { x, y, targetId: identity(node) } : null;
   };
   const controls = [...document.querySelectorAll('form button[aria-haspopup="menu"]')].filter(node => shown(node) && (
     node.getAttribute("data-testid") === "model-switcher-dropdown-button" || node.getAttribute("data-composer-navigation-target") === "reasoning"
@@ -30,7 +37,7 @@ export function pickerDom({ action, expectedUrl }) {
   const menu = owned ? document.getElementById(owned)
     : [...document.querySelectorAll('[role="menu"]')].find(node => control.id && (node.getAttribute("aria-labelledby") ?? "").split(/\s+/).includes(control.id));
   const open = control.getAttribute("aria-expanded") === "true" && !!menu && shown(menu);
-  if (!open) return { open: false, control: point(control) };
+  if (!open) return { open: false, control: point(control), menuId: identity(menu) };
   // Rows keep their place while a power picker shows its simple view; only the click needs them shown.
   const rows = [...menu.querySelectorAll('[role="menuitemradio"]')].filter(row => row.getAttribute("aria-disabled") !== "true" && !row.closest("[data-model-picker-power-slider],[data-model-reasoning-effort-slider]"));
   const testId = row => /^model-switcher-[\w.-]+$/.test(row.getAttribute("data-testid") ?? "") ? row.getAttribute("data-testid") : null;
@@ -42,16 +49,17 @@ export function pickerDom({ action, expectedUrl }) {
   const [min, max, value] = ["aria-valuemin", "aria-valuemax", "aria-valuenow"].map(int);
   const ticks = slider ? [...slider.querySelectorAll("[data-selected]")] : [];
   const effort = thumbs.length === 1 && owner && min <= value && value <= max && max - min < 8 && ticks.length === max - min + 1 ? {
+    targetId: identity(owner), focused: document.activeElement === owner,
     min, max, value, available: ticks.map(tick => tick.getAttribute("data-locked") !== "true"),
     // The announcement leads with the current level's own name; it is for display only.
     label: normalize((owner.getAttribute("aria-describedby") ?? "").split(/\s+/).map(id => document.getElementById(id)?.textContent ?? "").find(Boolean)).split(",")[0] || undefined,
   } : null;
   if (action === "focus_effort") {
     owner?.focus();
-    return { focused: !!owner && document.activeElement === owner };
+    return { focused: !!owner && document.activeElement === owner, targetId: identity(owner) };
   }
   return {
-    open: true, control: point(control), toggle: point(menu.querySelector('[data-model-picker-view-toggle="true"]')),
+    open: true, menuId: identity(menu), control: point(control), toggle: point(menu.querySelector('[data-model-picker-view-toggle="true"]')),
     rows: rows.map((row, index) => ({ id: testId(row) ?? "position:" + (index + 1), label: normalize(row.textContent),
       selected: row.getAttribute("aria-checked") === "true", point: point(row) })),
     effort,
