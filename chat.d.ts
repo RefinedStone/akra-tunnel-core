@@ -31,6 +31,13 @@ export interface ChatRequest {
   session: ChatSession;
   instruction: string;
   maxResumes: number;
+  /** Selects this app through the native mention picker before sending. Omit to send without an app. */
+  connector?: ChatConnector;
+}
+
+export interface ChatConnector {
+  name: string;
+  appId: string;
 }
 
 export type ChatPhase = "running" | "complete" | "stopped" | "failed" | "disconnected" | "blocked" | "limited" | "unknown" | "load_failed";
@@ -38,7 +45,9 @@ export type ChatPhase = "running" | "complete" | "stopped" | "failed" | "disconn
 export type ChatReason =
   | "login" | "cloudflare" | "session_expired" | "approval" | "work_mode"
   | "rate_limited" | "cooldown"
-  | "message_too_long" | "response_error" | "warning";
+  | "message_too_long" | "response_error" | "warning"
+  /** With `not_sent`: the connector was not in the open mention menu, or its chip was not confirmed. */
+  | "connector_not_found" | "connector_unconfirmed";
 export type ChatDelivery = "not_sent" | "sending" | "host_acknowledged" | "message_observed" | "progress_observed" | "send_uncertain";
 
 export interface ChatObservation {
