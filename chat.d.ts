@@ -78,6 +78,8 @@ export interface ChatObservation {
   chatUrl?: string;
   /** The current turn's tool approval card, with phase `blocked` and reason `approval`. Not persisted. */
   approval?: ChatApproval;
+  /** Durable refusal of all approvals after stop/cancellation of this request. */
+  approvalCancelled?: true;
 }
 
 export interface ChatApproval {
@@ -93,7 +95,7 @@ export type ChatApprovalDecision = "allow_once" | "deny";
 export interface ChatApprovalResult {
   /** True once a click gesture starts; approval_unconfirmed can mean its release was suppressed. Never more than one per card. */
   clicked: boolean;
-  reason?: "approval_changed" | "approval_repeated" | "approval_timeout" | "approval_ambiguous" | "approval_unconfirmed" | "cdp_unavailable";
+  reason?: "approval_changed" | "approval_repeated" | "approval_timeout" | "approval_ambiguous" | "approval_unconfirmed" | "approval_cancelled" | "cdp_unavailable";
   observation: ChatObservation;
 }
 
@@ -115,6 +117,10 @@ export class ChatSessionService {
   /** Non-owners read only the last persisted observation; only the owner polls or recovers the page. */
   observe(requestId: string): Promise<ChatObservation | null>;
   readResult(requestId: string): Promise<string | null>;
+  /** Result and its durable user-message identity, if present on the record. */
+  readResultEvidence(requestId: string): Promise<{ text: string; marker?: string } | null>;
+  /** Persist approval cancellation even if the caller cannot operate the page. */
+  cancelApproval(requestId: string): Promise<boolean>;
   /** Clicks Allow once or Deny of the observed card through `PagePort.cdp`, after Stop disappears. */
   resolveApproval(requestId: string, choice: { cardId: string; decision: ChatApprovalDecision }): Promise<ChatApprovalResult | null>;
 
