@@ -76,3 +76,9 @@ core 계약의 synthetic 검증은 [#15](https://github.com/RefinedStone/akra-tu
 ## 패키지 독립 검증
 
 `npm ci` 후 `npm run verify`로 공개 타입과 기능 시험을 실행하고, `npm run verify:package`로 실제 tarball을 깨끗한 소비자 폴더에 설치합니다. 후자는 모든 runtime export, 제공되는 공개 타입 및 Electron·sharp·Playwright 미설치를 검사합니다. Node ESM을 직접 배포하므로 설치 시 코드 생성이나 별도 native 빌드가 없습니다. 구현 방향은 [결정 기록](docs/decisions/0001-core-runtime.md)에 정리했습니다.
+
+## 글 작업 fixture 검증
+
+`test/chat-session-fixture.test.mjs`는 PagePort가 전달받은 함수를 별도 DOM 문맥에 직렬화해 실행합니다. 새 대화·임시 대화·기존 대화에서 한 번 전송, 현재 표식의 결과 수집, 재시작 후 결과 보존과 응답 유실 복구를 검증합니다. 전송 직전 주소 변경, 로그인·챌린지, 8가지 관찰 단계에서도 불필요한 전송·재시도 클릭이 없는지 확인합니다.
+
+이 검증은 합성 DOM을 사용하는 자동 시험입니다. 실제 계정에서 임시 대화와 앱 선택을 함께 실행하는 확인은 별도 사용자 실행 검증으로 남으며, fixture 통과를 실제 ChatGPT 확인으로 기록하지 않습니다. 관련 이슈: [#4](https://github.com/RefinedStone/akra-tunnel-core/issues/4), [#7](https://github.com/RefinedStone/akra-tunnel-core/issues/7).
