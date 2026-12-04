@@ -80,3 +80,21 @@ test("only matching modern JSON-RPC results are wrapped; legacy results and erro
   assert.equal(rejected.error.code, -32022);
   assert(!Object.hasOwn(rejected, "result"));
 });
+
+for (const method of ["tools/call", "resources/list"]) {
+  test(method + " replaces reserved envelope fields while preserving host cache fields only for tool calls", () => {
+    const input = freezeDeep({
+      resultType: "host-local", ttlMs: 99, cacheScope: "public", cursor: 12,
+      _meta: { "example/trace": "kept", [serverInfoKey]: { name: 123, version: false } },
+    });
+    const before = structuredClone(input);
+    const result = completeMcpResult(method, input, info);
+    assert.equal(result.resultType, "complete");
+    assert.equal(result.cursor, 12);
+    assert.equal(result._meta["example/trace"], "kept");
+    assert.strictEqual(result._meta[serverInfoKey], info);
+    assert.equal(result.ttlMs, method === "tools/call" ? 99 : 0);
+    assert.equal(result.cacheScope, method === "tools/call" ? "public" : "private");
+    assert.deepEqual(input, before);
+  });
+}
