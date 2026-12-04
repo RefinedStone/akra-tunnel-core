@@ -100,8 +100,9 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
     const node = mentions.length === 1 && composer?.contains(mentions[0]) ? mentions[0] : null;
     const name = normalize(node?.getAttribute("app-mention-name") || node?.getAttribute("app-mention-display-name") || node?.getAttribute("data-prompt-link-label")?.replace(/^\$/, "") || node?.textContent);
     const appId = (node?.getAttribute("app-mention-path") || node?.getAttribute("data-prompt-link-href") || "").replace(/^app:\/\//, "");
-    if (!node || name !== chip.name || appId !== chip.appId) return { clicked: false, phase, reason: "connector_unconfirmed" };
-  }
+    return node && name === chip.name && appId === chip.appId ? node : null;
+  };
+  if (usesChip && !selectedChip()) return { clicked: false, phase, reason: "connector_unconfirmed" };
   if (!composer || !region || stops.length || (bootstrap && turns.length) || matched ||
       [...region.querySelectorAll('img,[data-testid*="attachment"],[data-testid*="file-thumbnail"]')].some(node => !node.closest(mention)) ||
       mentions.length !== (usesChip ? 1 : 0) || mentions.some(node => !composer.contains(node))) {

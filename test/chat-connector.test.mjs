@@ -14,16 +14,17 @@ const request = { requestId: "job", session: { mode: "new" }, instruction: "fixt
 // Runs the shipped page functions in the fixture the way PagePort serializes them.
 // `pick` is the menu's native response to a click: the app id of the chip it renders.
 // `edit` changes the fixture first. `onInsert` runs after each native text insertion.
-async function harness(t, { pick = button => button.dataset.appId, edit = () => {}, onInsert = () => {} } = {}) {
+async function harness(t, { pick = button => button.dataset.appId, edit = () => {}, onInsert = () => {}, trusted = false } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "akra-core-connector-"));
   t.after(() => rm(home, { force: true, recursive: true }));
   const lease = await acquireHostLease(home);
   const { window } = new JSDOM(fixture, { url: "https://chatgpt.com/", runScripts: "outside-only" });
-  window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 10, height: 10 });
+  window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 10, height: 10, left: 20, top: 30 });
+  t.after(() => window.close());
   const { document } = window;
   edit(document);
   const composer = document.querySelector("#prompt-textarea");
-  const state = { sends: 0, picks: 0, inserted: [] };
+  const state = { sends: 0, picks: 0, inserted: [], prepared: [], attaches: 0, mouse: [] };
   const send = document.querySelector('[data-testid="send-button"]');
   document.addEventListener("click", event => { if (event.target !== send) state.picks++; });
   send.addEventListener("click", () => state.sends++);
@@ -36,6 +37,25 @@ async function harness(t, { pick = button => button.dataset.appId, edit = () => 
       composer.replaceChildren(chip, " ");
     });
   }
+  document.elementFromPoint = () => send;
+  document.execCommand = (command, _ui, value) => {
+    const selection = document.getSelection();
+    const range = selection.getRangeAt(0);
+    range.deleteContents();
+    if (command === "insertText") {
+      range.insertNode(document.createTextNode(value));
+      state.prepared.push(value);
+      onInsert(value, composer);
+    }
+    return true;
+  };
+  if (trusted) send.addEventListener("click", () => {
+    const user = document.createElement("div");
+    user.setAttribute("data-message-author-role", "user");
+    for (const node of composer.childNodes) user.append(node.cloneNode(true));
+    document.querySelector("main").append(user);
+    composer.replaceChildren();
+  });
   const page = {
     url: () => window.location.href,
     load: async url => assert.equal(url, "https://chatgpt.com/"),
@@ -43,6 +63,19 @@ async function harness(t, { pick = button => button.dataset.appId, edit = () => 
     insertText: text => { state.inserted.push(text); composer.append(text); onInsert(text, composer); },
     evaluate: async (fn, args) => window.eval(`(${fn})(${JSON.stringify(args)})`),
   };
+  if (trusted) {
+    let attached = false;
+    page.cdp = {
+      isAttached: () => attached,
+      attach() { state.attaches++; attached = true; },
+      async sendCommand(method, params) {
+        assert.equal(attached, true);
+        assert.equal(method, "Input.dispatchMouseEvent");
+        state.mouse.push(params.type);
+        if (params.type === "mouseReleased") send.click();
+      },
+    };
+  }
   const service = new ChatSessionService({ home, lease, pageFor: () => page, readinessMs: 0 });
   return { service, state, composer, page };
 }
@@ -85,7 +118,7 @@ test("a chip for another app fails confirmation, is not_sent and never clicks se
 test("without a connector the composer is sent as plain text and the menu is never used", async t => {
   const f = await harness(t);
   const result = await f.service.submit(request);
-  assert.equal(result.delivery, "host_acknowledged");
+  assert.equal(result.delivery, "host_acknowledged", JSON.stringify({ result, state: f.state }));
   assert.equal(f.state.sends, 1);
   assert.equal(f.state.picks, 0);
   assert.equal(f.state.inserted.length, 1);
@@ -178,3 +211,39 @@ test("a failed selection leaves the composer as is and the next job on the same 
   assert.equal(f.composer.innerHTML, residue);
   assert.equal(f.state.sends, 0);
 });
+
+test("trusted input preserves the selected connector and Markdown through one attached CDP click", async t => {
+  const f = await harness(t, { trusted: true });
+  const instruction = "# Heading\n- item\n\n```js\nconst x = '😀';\n```";
+  const result = await f.service.submit({ ...request, instruction, connector });
+  assert.equal(result.delivery, "host_acknowledged");
+  assert.equal(f.state.sends, 1);
+  assert.equal(f.state.picks, 1);
+  assert.equal(f.state.attaches, 1);
+  assert.deepEqual(f.state.inserted, ["@", "Akra Tunnel"]);
+  assert.equal(f.state.prepared.length, 1);
+  assert.ok(f.state.prepared[0].endsWith(instruction));
+  assert.deepEqual(f.state.mouse, ["mouseMoved", "mousePressed", "mouseReleased"]);
+  const user = f.composer.ownerDocument.querySelector('[data-message-author-role="user"]');
+  assert.equal(user.querySelector("[app-mention-path]").getAttribute("app-mention-path"), "app://asdk_app_tunnel");
+  assert.ok(user.textContent.endsWith(instruction));
+  await f.service.submit({ ...request, instruction, connector });
+  assert.equal(f.state.sends, 1);
+});
+
+for (const change of [
+  chip => chip.setAttribute("app-mention-path", "app://asdk_app_other"),
+  chip => chip.setAttribute("app-mention-name", "Other App"),
+  chip => chip.remove(),
+]) {
+  test("a connector changed by trusted insertion fails closed without a mouse event", async t => {
+    const f = await harness(t, { trusted: true, onInsert(text, composer) {
+      if (text.includes("[akra-chat:")) change(composer.querySelector("[app-mention-path]"));
+    } });
+    const result = await f.service.submit({ ...request, connector });
+    assert.equal(result.delivery, "not_sent");
+    assert.equal(result.reason, "connector_unconfirmed");
+    assert.deepEqual(f.state.mouse, []);
+    assert.equal(f.state.sends, 0);
+  });
+}

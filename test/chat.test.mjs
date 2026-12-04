@@ -17,7 +17,7 @@ async function harness(t) {
   const lease = await acquireHostLease(home);
   let url = "about:blank", draft, clicks = 0, loads = [], sample = { phase: "unknown" }, lost = false, blocked = false;
   let active = true, focusReply = null, onSleep = () => {}, onLoad = () => {};
-  let prepareReply = { point: { x: 25, y: 35 } }, failInput = false;
+  let prepareReply = { point: { x: 25, y: 35 } }, confirmReply, failInput = false, attached = true, failAttach = false, attaches = 0, prepares = 0;
   const input = [];
   const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; onSleep(); } };
   const page = {
@@ -35,7 +35,9 @@ async function harness(t) {
         if (lost) throw new Error("RESPONSE_LOST");
         return { clicked: true };
       }
+      if (args.action === "confirm") return confirmReply ?? prepareReply;
       if (args.action === "prepare") {
+        prepares++;
         assert.match(args.draft, /^\[akra-chat:[a-f0-9-]+\]\n\nfixture$/);
         return prepareReply;
       }
@@ -44,13 +46,18 @@ async function harness(t) {
     },
   };
   const make = (current, options) => new ChatSessionService({ home, lease: current, pageFor: () => page, readinessMs: 0, ...options });
-  const cdp = { async sendCommand(method, params) {
+  const cdp = {
+    isAttached: () => attached,
+    attach() { attaches++; if (failAttach) throw new Error("ATTACH_FAILED"); attached = true; },
+    async sendCommand(method, params) {
+    if (!attached) throw new Error("DETACHED");
     input.push([method, params.type]);
     if (failInput && params.type === "mousePressed") throw new Error("RESPONSE_LOST");
   } };
   return { home, lease, make, clock, get clicks() { return clicks; }, loads, input,
     get draft() { return draft; },
-    useCdp() { page.cdp = cdp; }, prepare(reply) { prepareReply = reply; }, failInput() { failInput = true; },
+    useCdp(options = {}) { page.cdp = cdp; attached = options.attached ?? true; failAttach = options.failAttach ?? false; },
+    get attaches() { return attaches; }, get prepares() { return prepares; }, confirm(reply) { confirmReply = reply; }, prepare(reply) { prepareReply = reply; }, failInput() { failInput = true; },
     presses: () => input.filter(([, type]) => type === "mousePressed").length,
     focus(reply) { focusReply = reply; }, onSleep(callback) { onSleep = callback; }, onLoad(callback) { onLoad = callback; },
     sample(next, at = conversation) { sample = next; url = at; },
@@ -303,4 +310,45 @@ test("shipped JavaScript imports no Electron and npm installs no browser or nati
     }
   }
   await import("../legacy/index.mjs");
+});
+
+test("a detached trusted transport attaches before preparing and clicks only once", async t => {
+  const f = await harness(t);
+  f.useCdp({ attached: false });
+  f.sample({ phase: "running", markerObserved: true });
+  const host = f.make(f.lease);
+  assert.equal((await host.submit(request)).delivery, "host_acknowledged");
+  assert.equal(f.attaches, 1);
+  assert.equal(f.prepares, 1);
+  assert.equal(f.presses(), 1);
+  await host.submit(request);
+  assert.equal(f.attaches, 1);
+  assert.equal(f.presses(), 1);
+});
+
+test("a transport attach failure remains not_sent without preparing or dispatching", async t => {
+  const f = await harness(t);
+  f.useCdp({ attached: false, failAttach: true });
+  const host = f.make(f.lease);
+  const result = await host.submit(request);
+  assert.deepEqual([result.delivery, result.phase], ["not_sent", "load_failed"]);
+  assert.equal(f.prepares, 0);
+  assert.deepEqual(f.input, []);
+  assert.equal(f.attaches, 1);
+  await f.lease.release();
+  const next = await acquireHostLease(f.home);
+  assert.equal((await f.make(next).submit(request)).delivery, "not_sent");
+  assert.equal(f.attaches, 1);
+  assert.deepEqual(f.input, []);
+  await next.release();
+});
+
+test("a changed composer or destination at the final confirmation dispatches nothing", async t => {
+  const f = await harness(t);
+  f.useCdp();
+  f.confirm({ clicked: false, phase: "unknown", reason: "connector_unconfirmed" });
+  const result = await f.make(f.lease).submit(request);
+  assert.deepEqual([result.delivery, result.reason], ["not_sent", "connector_unconfirmed"]);
+  assert.equal(f.attaches, 0);
+  assert.deepEqual(f.input, []);
 });

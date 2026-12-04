@@ -100,12 +100,13 @@ test("a Work conversation or a selected Work composer is refused before input", 
 
 // Plain-text editing as a contenteditable composer does it: one paragraph per line, and an empty
 // line keeps its placeholder <br>. `shortcuts` mimics the Markdown rewrite typed input receives.
-function prepare(draft, { body = composer, shortcuts = false } = {}) {
+function prepare(draft, { body = composer, shortcuts = false, covered = false } = {}) {
   const { window } = new JSDOM(`<!doctype html><body>${body}</body>`, { url: home });
   const { document } = window;
   window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 10, height: 10, left: 20, top: 30 });
   let clicks = 0;
   window.HTMLElement.prototype.click = () => { clicks++; };
+  document.elementFromPoint = () => covered ? document.body : document.querySelector('[data-testid="send-button"]');
   const commands = [];
   document.execCommand = (command, _ui, value) => {
     commands.push(command);
@@ -169,4 +170,17 @@ test("prepare gives no point unless exactly one visible, enabled send button exi
     assert.equal(prepared.result.point, undefined, buttons);
     assert.deepEqual([prepared.clicks, prepared.left], [0, ""], buttons);
   }
+});
+
+test("prepare preserves a user draft inserted after readiness and rejects a covered send point", () => {
+  const edited = prepare(marker + "\n\nfixture", {
+    body: '<form><div id="prompt-textarea" contenteditable="true">user draft</div><button data-testid="send-button">s</button></form>',
+  });
+  assert.equal(edited.result.point, undefined);
+  assert.equal(edited.left, "user draft");
+  assert.deepEqual(edited.commands, []);
+  const covered = prepare(marker + "\n\nfixture", { covered: true });
+  assert.equal(covered.result.point, undefined);
+  assert.equal(covered.clicks, 0);
+  assert.equal(covered.left, "");
 });

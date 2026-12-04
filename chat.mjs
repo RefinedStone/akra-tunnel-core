@@ -164,8 +164,17 @@ export class ChatSessionService {
             record.delivery = "sending";
             await save(record);
             this.#assertActive(page);
-            await this.#clickOnce(page.cdp, prepared.point);
-            record.delivery = await this.#accepted(page, record.marker) ? "host_acknowledged" : "send_uncertain";
+            const confirmed = await page.evaluate(chatDom, { ...args, action: "confirm" });
+            if (!confirmed.point) {
+              record.delivery = "not_sent";
+              if (confirmed.phase) record.phase = confirmed.phase;
+              if (confirmed.reason) record.reason = confirmed.reason;
+              this.#noteLimit(confirmed);
+            } else {
+              this.#assertActive(page);
+              await this.#clickOnce(page.cdp, confirmed.point);
+              record.delivery = await this.#accepted(page, record.marker) ? "host_acknowledged" : "send_uncertain";
+            }
           }
         } else {
           this.#assertActive(page);
