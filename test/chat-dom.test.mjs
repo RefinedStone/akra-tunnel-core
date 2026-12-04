@@ -216,7 +216,11 @@ test("prepare inserts Markdown, lines, emoji and long text unchanged and returns
 test("a rewritten draft is cleared and never sent", () => {
   for (const draft of [`${marker}\n\n# Title`, `${marker}\n\nuse \`code\``]) {
     const prepared = prepare(draft, { shortcuts: true });
-    assert.deepEqual(prepared.result, { ready: false, clicked: false, phase: "unknown" });
+    const { diagnostic, ...result } = prepared.result;
+    assert.deepEqual(result, { ready: false, clicked: false, phase: "unknown" });
+    assert.deepEqual([diagnostic.check, diagnostic.draft.matched, diagnostic.draft.expectedLength], ["draft_mismatch", false, draft.length]);
+    // Structure only: the diagnostic never carries the draft or the marker.
+    assert.ok(!JSON.stringify(diagnostic).includes("akra-chat") && !JSON.stringify(diagnostic).includes("Title"));
     assert.deepEqual([prepared.clicks, prepared.commands, prepared.left], [0, ["insertText", "delete"], ""]);
   }
 });
