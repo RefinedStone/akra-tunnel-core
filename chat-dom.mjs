@@ -112,7 +112,12 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
   const text = normalize(composer.value ?? clone.textContent);
   if (action === "focus" && !text) { composer.focus(); return { ready: true }; }
   if (action === "send" && text === normalize(draft)) {
-    const sends = [...region.querySelectorAll('button[data-testid="send-button"],button#composer-submit-button,button[aria-label="Send prompt"],button[aria-label="메시지 보내기"]')].filter(node => visible(node) && enabled(node));
+    // ChatGPT has shipped this button without a test id or fixed id; the composer's submit type is
+    // language-neutral, and the labels cover a composer that renders it as a plain button.
+    const sends = [...region.querySelectorAll("button")].filter(node => visible(node) && enabled(node)
+      && (node.getAttribute("data-testid") === "send-button" || node.id === "composer-submit-button"
+        || node.getAttribute("type") === "submit"
+        || /^(send|send prompt|메시지 보내기|프롬프트 보내기|보내기)$/i.test(label(node))));
     if (sends.length === 1) { sends[0].click(); return { clicked: true }; }
   }
   return { ready: false, clicked: false, phase };
