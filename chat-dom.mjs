@@ -178,7 +178,7 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   // and only the one the caller selected, checked in this same evaluation.
   const mention = '[app-mention-path],[data-prompt-link-href^="app://"]';
   const mentions = [...(region?.querySelectorAll(mention) ?? [])].filter(node => !node.parentElement?.closest(mention));
-  const usesChip = ["send", "prepare", "confirm"].includes(action) && chip;
+  const usesChip = ["send", "prepare", "confirm", "clear"].includes(action) && chip;
   const selectedChip = () => {
     const mentions = [...(region?.querySelectorAll(mention) ?? [])].filter(node => !node.parentElement?.closest(mention));
     const node = mentions.length === 1 && composer?.contains(mentions[0]) ? mentions[0] : null;
@@ -186,20 +186,45 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
     const appId = (node?.getAttribute("app-mention-path") || node?.getAttribute("data-prompt-link-href") || "").replace(/^app:\/\//, "");
     return node && name === chip.name && appId === chip.appId ? node : null;
   };
+  // ChatGPT sometimes omits both its test id and fixed id.
+  const sendRules = {
+    testId: node => node.getAttribute("data-testid") === "send-button",
+    id: node => node.id === "composer-submit-button",
+    submit: node => node.getAttribute("type") === "submit",
+    label: node => /^(send|send prompt|메시지 보내기|프롬프트 보내기|보내기)$/i.test(label(node)),
+  };
+  const isSend = node => Object.values(sendRules).some(rule => rule(node));
+  // Structure only, never text: names the failed input check (akra-desktop#3238).
+  const diagnose = (check, draft) => {
+    const count = (scope, rule) => {
+      const nodes = [...(scope?.querySelectorAll("button") ?? [])].filter(rule);
+      return { count: nodes.length, visible: nodes.filter(visible).length, enabled: nodes.filter(node => visible(node) && enabled(node)).length };
+    };
+    const composers = [...document.querySelectorAll('#prompt-textarea,[data-lexical-editor][contenteditable="true"],div.ProseMirror[contenteditable="true"]')];
+    return {
+      check,
+      composer: { count: composers.length, visible: composers.filter(visible).length,
+        ...(composer ? { tag: composer.tagName.toLowerCase(), editable: composer.getAttribute("contenteditable") === "true" } : {}) },
+      region: region ? ['form', '[data-testid="composer"]', '[data-composer-body]', '[class*="ComposerLayoutBody-"]'].find(selector => region.matches(selector)) ?? "parent" : null,
+      textLength: composer ? textOf().length : 0,
+      ...(draft ? { draft } : {}),
+      send: Object.fromEntries(Object.entries({ ...sendRules, any: isSend })
+        .map(([name, rule]) => [name, { region: count(region, rule), document: count(document, rule) }])),
+    };
+  };
   if (usesChip && !selectedChip()) return { clicked: false, phase, reason: "connector_unconfirmed" };
-  if (!composer || !region || stops.length || (bootstrap && turns.length) || matched ||
-      [...region.querySelectorAll('img,[data-testid*="attachment"],[data-testid*="file-thumbnail"]')].some(node => !node.closest(mention)) ||
-      mentions.length !== (usesChip ? 1 : 0) || mentions.some(node => !composer.contains(node))) {
-    return { ready: false, phase, ...(issue ? { reason: issue } : {}) };
-  }
-  const textOf = () => {
+  const notReady = !composer ? "composer" : !region ? "region" : stops.length ? "stop" : bootstrap && turns.length ? "turns" : matched ? "marker"
+    : [...region.querySelectorAll('img,[data-testid*="attachment"],[data-testid*="file-thumbnail"]')].some(node => !node.closest(mention)) ? "attachment"
+    : mentions.length !== (usesChip ? 1 : 0) || mentions.some(node => !composer.contains(node)) ? "mention" : null;
+  if (notReady) return { ready: false, phase, ...(issue ? { reason: issue } : {}), diagnostic: diagnose(notReady) };
+  function textOf() {
     const clone = composer.cloneNode(true);
     clone.querySelectorAll(mention).forEach(node => node.remove());
     clone.querySelectorAll("br").forEach(node => node.replaceWith(document.createTextNode("\n")));
     clone.querySelectorAll("p,div,li").forEach(node => { node.prepend("\n"); node.append("\n"); });
     return normalize(composer.value ?? clone.textContent);
-  };
-  const text = textOf();
+  }
+  const text = composer ? textOf() : "";
   if (action === "focus" && !text) { composer.focus(); return { ready: true }; }
   // Preserve the selected app chip. Only the text after it belongs to this request.
   const draftRange = () => {
@@ -235,19 +260,24 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
       ? children.map(read).join("\n") : read(content);
   };
   const preparedText = chip ? "\n" + draft : draft;
+  // Removes only this job's own unchanged draft.
+  if (action === "clear") {
+    if (exact() === preparedText && selectDraft()) document.execCommand("delete");
+    return { cleared: !textOf() };
+  }
   if (action === "prepare") {
     // A draft inserted after the readiness check belongs to the user; never replace it.
-    if (text || !selectDraft()) return { ready: false, clicked: false, phase };
+    if (text || !selectDraft()) return { ready: false, clicked: false, phase, diagnostic: diagnose(text ? "draft_present" : "select") };
     document.execCommand("insertText", false, preparedText);
     if (chip && !selectedChip()) return { ready: false, clicked: false, phase, reason: "connector_unconfirmed" };
   }
+  const drafted = ["prepare", "confirm"].includes(action);
+  const current = drafted ? exact() : null;
+  let check = action === "focus" ? "draft_present" : "draft_mismatch";
   if (action === "send" ? text === normalize(draft)
-    : ["prepare", "confirm"].includes(action) && exact() === preparedText) {
-    // ChatGPT sometimes omits both its test id and fixed id.
-    const sends = [...region.querySelectorAll("button")].filter(node => visible(node) && enabled(node)
-      && (node.getAttribute("data-testid") === "send-button" || node.id === "composer-submit-button"
-        || node.getAttribute("type") === "submit"
-        || /^(send|send prompt|메시지 보내기|프롬프트 보내기|보내기)$/i.test(label(node))));
+    : drafted && current === preparedText) {
+    const sends = [...region.querySelectorAll("button")].filter(node => visible(node) && enabled(node) && isSend(node));
+    check = sends.length === 1 ? "send_covered" : "send_count";
     if (sends.length === 1 && action !== "send") {
       const box = sends[0].getBoundingClientRect();
       const point = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
@@ -256,7 +286,12 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
     }
     if (sends.length === 1 && action === "send") { sends[0].click(); return { clicked: true }; }
   }
+  const diagnostic = diagnose(check, drafted
+    ? { matched: current === preparedText, expectedLength: preparedText.length, actualLength: current?.length ?? null } : undefined);
+  // ChatGPT draws its send button after it renders the draft. An unchanged draft stays for the
+  // caller to confirm again; the caller clears it when the button never comes.
+  if (drafted && current === preparedText) return { ready: false, clicked: false, phase, inserted: true, diagnostic };
   // Clear only this attempt's text, retaining its verified app chip.
   if (action === "prepare" && selectDraft()) document.execCommand("delete");
-  return { ready: false, clicked: false, phase };
+  return { ready: false, clicked: false, phase, diagnostic };
 }

@@ -208,7 +208,18 @@ export class ChatSessionService {
           if (!page.cdp.isAttached()) throw new Error("CHAT_CDP_UNAVAILABLE");
           this.#assertActive(page);
           const args = { marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue", chip: connector };
-          const prepared = await page.evaluate(chatDom, { ...args, action: "prepare" });
+          let prepared = await page.evaluate(chatDom, { ...args, action: "prepare" });
+          // The send button can appear a moment after the draft. Wait for it, then drop the draft if it never came.
+          const sendBy = this.#clock.now() + this.#readyMs;
+          while (!prepared.point && prepared.inserted && this.#clock.now() < sendBy) {
+            await this.#clock.sleep(Math.min(200, Math.max(0, sendBy - this.#clock.now())));
+            this.#assertActive(page);
+            prepared = await page.evaluate(chatDom, { ...args, action: "confirm" });
+          }
+          if (!prepared.point && prepared.inserted) {
+            this.#assertActive(page);
+            await page.evaluate(chatDom, { ...args, action: "clear" });
+          }
           if (!prepared.point) {
             if (prepared.phase) {
               record.phase = prepared.phase;

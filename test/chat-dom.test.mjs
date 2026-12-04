@@ -158,7 +158,7 @@ test("a card-less stall is reported only when a Work proposal has neither progre
 
 // Plain-text editing as a contenteditable composer does it: one paragraph per line, and an empty
 // line keeps its placeholder <br>. `shortcuts` mimics the Markdown rewrite typed input receives.
-function prepare(draft, { body = composer, shortcuts = false, covered = false, chip } = {}) {
+function prepare(draft, { body = composer, shortcuts = false, covered = false, chip, clear = false } = {}) {
   const { window } = new JSDOM(`<!doctype html><body>${body}</body>`, { url: home });
   const { document } = window;
   window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 10, height: 10, left: 20, top: 30 });
@@ -193,7 +193,9 @@ function prepare(draft, { body = composer, shortcuts = false, covered = false, c
   try {
     const result = chatDom({ action: "prepare", marker, draft, expectedUrl: home, bootstrap: true, chip });
     const editor = document.querySelector("#prompt-textarea");
-    return { result, clicks, commands, left: editor.value ?? editor.textContent, chips: editor.querySelectorAll("[app-mention-path]").length };
+    const kept = editor.value ?? editor.textContent;
+    const cleared = clear ? chatDom({ action: "clear", marker, draft, expectedUrl: home, bootstrap: true, chip }) : undefined;
+    return { result, clicks, commands, kept, cleared, left: editor.value ?? editor.textContent, chips: editor.querySelectorAll("[app-mention-path]").length };
   } finally { Object.assign(globalThis, saved); window.close(); }
 }
 
@@ -216,7 +218,11 @@ test("prepare inserts Markdown, lines, emoji and long text unchanged and returns
 test("a rewritten draft is cleared and never sent", () => {
   for (const draft of [`${marker}\n\n# Title`, `${marker}\n\nuse \`code\``]) {
     const prepared = prepare(draft, { shortcuts: true });
-    assert.deepEqual(prepared.result, { ready: false, clicked: false, phase: "unknown" });
+    const { diagnostic, ...result } = prepared.result;
+    assert.deepEqual(result, { ready: false, clicked: false, phase: "unknown" });
+    assert.deepEqual([diagnostic.check, diagnostic.draft.matched, diagnostic.draft.expectedLength], ["draft_mismatch", false, draft.length]);
+    // Structure only: the diagnostic never carries the draft or the marker.
+    assert.ok(!JSON.stringify(diagnostic).includes("akra-chat") && !JSON.stringify(diagnostic).includes("Title"));
     assert.deepEqual([prepared.clicks, prepared.commands, prepared.left], [0, ["insertText", "delete"], ""]);
   }
 });
@@ -231,9 +237,11 @@ test("prepare gives no point unless exactly one visible, enabled send button exi
     `<button data-testid="send-button" style="display:none">s</button>`,
   ];
   for (const buttons of cases) {
-    const prepared = prepare(`${marker}\n\nfixture`, { body: form(buttons) });
+    // The unchanged draft waits for a later confirm; the caller's clear removes it.
+    const prepared = prepare(`${marker}\n\nfixture`, { body: form(buttons), clear: true });
     assert.equal(prepared.result.point, undefined, buttons);
-    assert.deepEqual([prepared.clicks, prepared.left], [0, ""], buttons);
+    assert.deepEqual([prepared.result.inserted, prepared.result.diagnostic.check], [true, "send_count"], buttons);
+    assert.deepEqual([prepared.clicks, prepared.kept, prepared.cleared, prepared.left], [0, `${marker}fixture`, { cleared: true }, ""], buttons);
   }
 });
 
@@ -244,8 +252,9 @@ test("prepare preserves a user draft inserted after readiness and rejects a cove
   assert.equal(edited.result.point, undefined);
   assert.equal(edited.left, "user draft");
   assert.deepEqual(edited.commands, []);
-  const covered = prepare(marker + "\n\nfixture", { covered: true });
+  const covered = prepare(marker + "\n\nfixture", { covered: true, clear: true });
   assert.equal(covered.result.point, undefined);
+  assert.equal(covered.result.diagnostic.check, "send_covered");
   assert.equal(covered.clicks, 0);
   assert.equal(covered.left, "");
 });
@@ -257,6 +266,10 @@ test("prepare keeps the confirmed connector chip and puts the draft on its own l
   const kept = prepare(draft, { body, chip });
   assert.deepEqual([kept.result, kept.chips, kept.commands, kept.clicks], [{ point: { x: 25, y: 35 } }, 1, ["insertText"], 0]);
   assert.equal(kept.left, "Akra Tunnel" + marker + "# fixture");
+  // A send button that never comes: clear removes this job's text and keeps the verified chip.
+  const late = prepare(draft, { body: body.replace('<button data-testid="send-button">s</button>', ""), chip, clear: true });
+  assert.deepEqual([late.result.inserted, late.cleared, late.chips, late.clicks], [true, { cleared: true }, 1, 0]);
+  assert.equal(late.left, "Akra Tunnel");
   const other = prepare(draft, { body, chip: { ...chip, appId: "asdk_app_other" } });
   assert.deepEqual([other.result.reason, other.commands, other.clicks], ["connector_unconfirmed", [], 0]);
   assert.equal(prepare(draft, { body }).result.point, undefined);
