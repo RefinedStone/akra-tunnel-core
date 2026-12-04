@@ -145,10 +145,11 @@ export class ChatSessionService {
           if (ready.reason) record.reason = ready.reason;
           if (["blocked", "limited", "load_failed"].includes(record.phase)) record.evidence = "dom";
           this.#noteLimit(record);
-        } else if (connector && (record.reason = await this.#selectConnector(page, connector, startUrl))) {
+        } else if (connector && (record.reason = await this.#selectConnector(page, connector, startUrl, record.marker))) {
           // The draft is never inserted, so nothing can be sent.
         } else {
           this.#assertActive(page);
+          if (connector) await this.#assertChatInput(page, record.marker, startUrl);
           // After a chip the marker needs its own line to stay observable.
           await page.insertText(connector ? "\n" + draft : draft);
           // The durable write must precede the click, never the other way round.
@@ -163,24 +164,47 @@ export class ChatSessionService {
             this.#noteLimit(sent);
           }
         }
-      } catch {
+      } catch (error) {
         if (record.delivery === "sending") record.delivery = "send_uncertain";
-        else record.phase = "load_failed";
+        else if (error?.chatObservation) {
+          record.phase = error.chatObservation.phase ?? "unknown";
+          record.reason = error.chatObservation.reason;
+          record.evidence = ["blocked", "limited"].includes(record.phase) ? "dom" : "none";
+          this.#noteLimit(record);
+        } else record.phase = "load_failed";
       }
       await save(record);
       return publicObservation(record);
     });
   }
 
+  // The shared picker has its own DOM evaluator, so recheck chat gates at each boundary.
+  async #assertChatInput(page, marker, expectedUrl) {
+    this.#assertActive(page);
+    const observed = await page.evaluate(chatDom, { action: "chat_mode", marker, expectedUrl });
+    if (observed.ready !== true) {
+      const error = new Error("CHAT_INPUT_BLOCKED");
+      error.chatObservation = observed;
+      throw error;
+    }
+  }
+
   // Reuses the legacy mention picker on the idle composer. Returns a reason when the chip is not confirmed.
-  async #selectConnector(page, connector, expectedUrl) {
+  async #selectConnector(page, connector, expectedUrl, marker) {
+    await this.#assertChatInput(page, marker, expectedUrl);
     const { turnId } = await page.evaluate(continuationDom, { expectedUrl });
     // allowStopped accepts any idle last turn (or none), not only a failed one.
     const args = { expectedUrl, expectedTurnId: turnId, allowStopped: true, menuOnly: true };
     try {
       await selectPlugins({
-        read: (action, extra) => page.evaluate(continuationDom, { ...args, action, ...extra }),
-        insertText: text => page.insertText(text),
+        read: async (action, extra) => {
+          await this.#assertChatInput(page, marker, expectedUrl);
+          return page.evaluate(continuationDom, { ...args, action, ...extra });
+        },
+        insertText: async text => {
+          await this.#assertChatInput(page, marker, expectedUrl);
+          return page.insertText(text);
+        },
         assertActive: () => this.#assertActive(page),
       }, [connector]);
     } catch (error) {

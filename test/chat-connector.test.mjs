@@ -178,3 +178,40 @@ test("a failed selection leaves the composer as is and the next job on the same 
   assert.equal(f.composer.innerHTML, residue);
   assert.equal(f.state.sends, 0);
 });
+
+const showHandoff = document => {
+  const notice = document.createElement("section");
+  notice.innerHTML = '<button>Stay in Chat 24</button><button>Continue in Work <kbd>Return</kbd></button>';
+  document.querySelector("main").append(notice);
+};
+
+for (const moment of ["trigger", "query", "pick", "focus_append"]) {
+  test(`a handoff appears during connector ${moment} and blocks all later input and repeat submit`, async t => {
+    const f = await harness(t, {
+      onInsert: (text, composer) => {
+        if ((moment === "trigger" && text === "@") || (moment === "query" && text === connector.name)) showHandoff(composer.ownerDocument);
+      },
+      pick: button => {
+        if (moment === "pick") showHandoff(button.ownerDocument);
+        return button.dataset.appId;
+      },
+    });
+    if (moment === "focus_append") {
+      const evaluate = f.page.evaluate;
+      f.page.evaluate = async (fn, args) => {
+        const answer = await evaluate(fn, args);
+        if (args.action === "focus_append") showHandoff(f.composer.ownerDocument);
+        return answer;
+      };
+    }
+    const job = { ...request, connector };
+    const result = await f.service.submit(job);
+    assert.deepEqual([result.delivery, result.phase, result.reason], ["not_sent", "blocked", "chat_work_handoff"]);
+    assert.deepEqual(f.state.inserted, moment === "trigger" ? ["@"] : ["@", connector.name]);
+    assert.equal(f.state.picks, ["pick", "focus_append"].includes(moment) ? 1 : 0);
+    assert.equal(f.state.sends, 0);
+    const before = structuredClone(f.state);
+    assert.deepEqual(await f.service.submit(job), result);
+    assert.deepEqual(f.state, before, "the reserved request never replays an interrupted selection");
+  });
+}
