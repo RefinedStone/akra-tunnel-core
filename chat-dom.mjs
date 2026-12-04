@@ -20,18 +20,46 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
   const notice = pattern => notices.some(node => pattern.test(normalize(node.textContent)));
   const expired = notice(/your session has expired|你的工作階段已過期|您的工作階段已過期|你的会话已过期|您的会话已过期|세션이 만료되었습니다/i);
   const limited = notice(/too many requests|making requests too quickly|temporarily limited access|太多要求|太多请求|リクエストが多すぎます|요청이 너무 많습니다|요청을 너무 빠르게|너무 많은 요청/i);
-  const reason = login ? "login" : challenge ? "cloudflare" : expired ? "session_expired" : approval ? "approval" : undefined;
-  const gate = reason ? { phase: "blocked", reason } : limited ? { phase: "limited", reason: "rate_limited" } : null;
-  // Observation still reports the marker and URL below; every other action stops here.
-  if (gate && action !== "observe") return { ...gate, ready: false, clicked: false };
   const user = '[data-message-author-role="user"],[data-chatgpt-search-unit-key$=":user"],[data-user-message-bubble]';
   const assistant = '[data-message-author-role="assistant"],[data-chatgpt-search-unit-key$=":assistant"]';
   const turns = [...document.querySelectorAll(user)].filter(node => visible(node) && !node.parentElement?.closest(user));
+  const after = (anchor, node) => !!(anchor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) && !anchor.contains(node);
+  // The "Continue in ChatGPT Work" card: after the last user turn, exactly two buttons, Stay with a
+  // countdown or Continue with a key hint. It may sit collapsed in "Previous activity" (openai/codex#52717).
+  const buttons = 'button,[role="button"]';
+  const handoff = [...document.querySelectorAll(buttons)]
+    .filter(node => !node.closest(`${user},.markdown,pre`) && (!turns.length || after(turns.at(-1), node))
+      && /stay in chat|chat에 머무르기/i.test(normalize(node.textContent)))
+    .map(button => {
+      let card = button.parentElement;
+      while (card && card.querySelectorAll(buttons).length < 2) card = card.parentElement;
+      const pair = card ? [...card.querySelectorAll(buttons)] : [];
+      const work = pair.find(node => node !== button && /continue in (chatgpt )?work|work에서 계속하기/i.test(normalize(node.textContent)));
+      const hint = !!work?.querySelector("kbd") || /[⏎↵↩]|\b(return|enter)\b/i.test(work?.textContent ?? "");
+      return pair.length === 2 && work && (/\d/.test(button.textContent) || hint) ? button : null;
+    }).find(Boolean);
+  // A renderer redraw can reuse the same coordinate for a different action.
+  // Keep a target identity separate from its point so each mouse dispatch can revalidate it.
+  let handoffId;
+  if (handoff) {
+    handoffId = handoff.getAttribute("data-akra-handoff");
+    if (!handoffId) {
+      handoffId = crypto.randomUUID();
+      handoff.setAttribute("data-akra-handoff", handoffId);
+    }
+  }
+  // A mouse click lands on Stay only when Stay itself is the top element at its centre.
+  const box = handoff && visible(handoff) ? handoff.getBoundingClientRect() : null;
+  const stayAt = box ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : null;
+  const stay = stayAt && handoff.contains(document.elementFromPoint?.(stayAt.x, stayAt.y) ?? null) ? stayAt : undefined;
+  const reason = login ? "login" : challenge ? "cloudflare" : expired ? "session_expired" : approval ? "approval" : handoff ? "chat_work_handoff" : undefined;
+  const gate = reason ? { phase: "blocked", reason } : limited ? { phase: "limited", reason: "rate_limited" } : null;
+  // Observation still reports the marker and URL below; every other action stops here.
+  if (gate && action !== "observe") return { ...gate, ready: false, clicked: false };
   const hasMarker = node => String(node.innerText ?? node.textContent).split(/\r?\n/).some(line => line.trim() === marker)
     || normalize(node.textContent).startsWith(marker + " ");
   const matched = turns.findLast(hasMarker);
   const last = turns.at(-1);
-  const after = (anchor, node) => !!(anchor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) && !anchor.contains(node);
   const belongs = node => !!matched && after(matched, node) && (matched === last || !after(turns[turns.indexOf(matched) + 1], node));
   const responses = [...document.querySelectorAll(assistant)].filter(node => visible(node) && belongs(node) && !node.parentElement?.closest(assistant));
   const response = responses.at(-1);
@@ -63,6 +91,11 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
     phase = "failed";
     issue = tooLong ? "message_too_long" : "warning";
   }
+  // A Work proposal with neither progress nor completion is the card-less stall (openai/codex#58026).
+  if (phase === "unknown" && matched === last && !completion && /continue in (chatgpt )?work|work에서 계속/i.test(result)) {
+    phase = "blocked";
+    issue = "chat_work_handoff_stalled";
+  }
   // A finished answer stays complete; the service still starts the cooldown from the reason.
   if (gate) {
     if (phase !== "complete") phase = gate.phase;
@@ -70,7 +103,7 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
   }
   if (action === "observe") return {
     phase, ...(issue ? { reason: issue } : {}), markerObserved: !!matched, assistantProgress: !!result || phase === "running",
-    ...(phase === "complete" ? { result } : {}),
+    ...(phase === "complete" ? { result } : {}), ...(issue === "chat_work_handoff" && stay ? { stay, handoffId } : {}),
     ...(matched && /^\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(location.pathname) ? { chatUrl: location.origin + location.pathname } : {}),
   };
   if (action === "stop") {
@@ -89,6 +122,8 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
     : [...document.querySelectorAll('[role="group"][aria-label="Composer mode"] button,button[role="radio"]')]
       .some(node => visible(node) && selected(node) && /^work$/i.test(normalize(node.textContent)));
   if (work) return { ready: false, clicked: false, phase: "blocked", reason: "work_mode" };
+  // Reached only without a handoff card or any other gate.
+  if (action === "chat_mode") return { ready: true };
   // Only the plain chat composer is accepted. Never attach files, clear user
   // drafts, or click a retry button. An app chip is accepted only at send,
   // and only the one the caller selected, checked in this same evaluation.

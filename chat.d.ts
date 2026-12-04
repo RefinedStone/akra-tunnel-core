@@ -44,6 +44,7 @@ export type ChatPhase = "running" | "complete" | "stopped" | "failed" | "disconn
 /** Why a job is `blocked`, `limited` or `failed`, when the page showed a known cause. */
 export type ChatReason =
   | "login" | "cloudflare" | "session_expired" | "approval" | "work_mode"
+  | "chat_work_handoff" | "chat_work_handoff_stalled"
   | "rate_limited" | "cooldown"
   | "message_too_long" | "response_error" | "warning"
   /** With `not_sent`: the connector was not in the open mention menu, or its chip was not confirmed. */
