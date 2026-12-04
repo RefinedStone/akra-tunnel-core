@@ -94,7 +94,9 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
   // and only the one the caller selected, checked in this same evaluation.
   const mention = '[app-mention-path],[data-prompt-link-href^="app://"]';
   const mentions = [...(region?.querySelectorAll(mention) ?? [])].filter(node => !node.parentElement?.closest(mention));
-  if (action === "send" && chip) {
+  const usesChip = ["send", "prepare", "confirm"].includes(action) && chip;
+  const selectedChip = () => {
+    const mentions = [...(region?.querySelectorAll(mention) ?? [])].filter(node => !node.parentElement?.closest(mention));
     const node = mentions.length === 1 && composer?.contains(mentions[0]) ? mentions[0] : null;
     const name = normalize(node?.getAttribute("app-mention-name") || node?.getAttribute("app-mention-display-name") || node?.getAttribute("data-prompt-link-label")?.replace(/^\$/, "") || node?.textContent);
     const appId = (node?.getAttribute("app-mention-path") || node?.getAttribute("data-prompt-link-href") || "").replace(/^app:\/\//, "");
@@ -102,44 +104,72 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
   }
   if (!composer || !region || stops.length || (bootstrap && turns.length) || matched ||
       [...region.querySelectorAll('img,[data-testid*="attachment"],[data-testid*="file-thumbnail"]')].some(node => !node.closest(mention)) ||
-      mentions.length !== (action === "send" && chip ? 1 : 0) || mentions.some(node => !composer.contains(node))) {
+      mentions.length !== (usesChip ? 1 : 0) || mentions.some(node => !composer.contains(node))) {
     return { ready: false, phase, ...(issue ? { reason: issue } : {}) };
   }
-  // Trusted send (cdp): replace the whole composer in the page, never through CDP Input.insertText, which
-  // ChatGPT's Lexical treats as typing and rewrites with Markdown shortcuts (codex-chatgpt-web, MIT).
-  const selectAll = () => {
-    composer.focus();
-    if (composer.value !== undefined) composer.select();
-    else document.getSelection().selectAllChildren(composer);
+  const textOf = () => {
+    const clone = composer.cloneNode(true);
+    clone.querySelectorAll(mention).forEach(node => node.remove());
+    clone.querySelectorAll("br").forEach(node => node.replaceWith(document.createTextNode("\n")));
+    clone.querySelectorAll("p,div,li").forEach(node => { node.prepend("\n"); node.append("\n"); });
+    return normalize(composer.value ?? clone.textContent);
   };
-  if (action === "prepare") {
-    selectAll();
-    document.execCommand("insertText", false, draft);
-  }
-  // Exact text: each paragraph is a line, <br> breaks a line, and a paragraph's last <br> only holds it open.
+  const text = textOf();
+  if (action === "focus" && !text) { composer.focus(); return { ready: true }; }
+  // Preserve the selected app chip. Only the text after it belongs to this request.
+  const draftRange = () => {
+    const range = document.createRange();
+    range.selectNodeContents(composer);
+    if (chip) {
+      const node = selectedChip();
+      if (!node) return null;
+      range.setStartAfter(node);
+    }
+    return range;
+  };
+  const selectDraft = () => {
+    composer.focus();
+    if (composer.value !== undefined) { composer.select(); return true; }
+    const range = draftRange();
+    if (!range) return false;
+    const selection = document.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  };
+  // Exact text: paragraphs separate lines; a paragraph's last br is its placeholder.
   const read = node => [...node.childNodes].map((child, index, all) => child.nodeType === Node.TEXT_NODE ? child.data
     : child.nodeName === "BR" ? (index === all.length - 1 ? "" : "\n") : child.nodeType === Node.ELEMENT_NODE ? read(child) : "").join("");
-  const exact = () => composer.value ?? ([...composer.childNodes].every(node => ["P", "DIV"].includes(node.nodeName))
-    ? [...composer.childNodes].map(read).join("\n") : read(composer));
-  const clone = composer.cloneNode(true);
-  clone.querySelectorAll(mention).forEach(node => node.remove());
-  clone.querySelectorAll("br").forEach(node => node.replaceWith(document.createTextNode("\n")));
-  clone.querySelectorAll("p,div,li").forEach(node => { node.prepend("\n"); node.append("\n"); });
-  const text = normalize(composer.value ?? clone.textContent);
-  if (action === "focus" && !text) { composer.focus(); return { ready: true }; }
-  if (action === "send" ? text === normalize(draft) : action === "prepare" && exact() === draft) {
-    const sends = [...region.querySelectorAll('button[data-testid="send-button"],button#composer-submit-button,button[aria-label="Send prompt"],button[aria-label="메시지 보내기"]')].filter(node => visible(node) && enabled(node));
-    // The caller clicks this point once through CDP Input; prepare itself never clicks.
-    if (sends.length === 1 && action === "prepare") {
-      const box = sends[0].getBoundingClientRect();
-      return { point: { x: box.left + box.width / 2, y: box.top + box.height / 2 } };
-    }
-    if (sends.length === 1) { sends[0].click(); return { clicked: true }; }
-  }
-  // An unsendable draft never stays behind.
+  const exact = () => {
+    if (composer.value !== undefined) return composer.value;
+    const content = chip ? draftRange()?.cloneContents() : composer;
+    if (!content) return null;
+    return [...content.childNodes].every(node => ["P", "DIV"].includes(node.nodeName))
+      ? [...content.childNodes].map(read).join("\n") : read(content);
+  };
+  const preparedText = chip ? "\n" + draft : draft;
   if (action === "prepare") {
-    selectAll();
-    document.execCommand("delete");
+    // A draft inserted after the readiness check belongs to the user; never replace it.
+    if (text || !selectDraft()) return { ready: false, clicked: false, phase };
+    document.execCommand("insertText", false, preparedText);
+    if (chip && !selectedChip()) return { ready: false, clicked: false, phase, reason: "connector_unconfirmed" };
   }
+  if (action === "send" ? text === normalize(draft)
+    : ["prepare", "confirm"].includes(action) && exact() === preparedText) {
+    // ChatGPT sometimes omits both its test id and fixed id.
+    const sends = [...region.querySelectorAll("button")].filter(node => visible(node) && enabled(node)
+      && (node.getAttribute("data-testid") === "send-button" || node.id === "composer-submit-button"
+        || node.getAttribute("type") === "submit"
+        || /^(send|send prompt|메시지 보내기|프롬프트 보내기|보내기)$/i.test(label(node))));
+    if (sends.length === 1 && action !== "send") {
+      const box = sends[0].getBoundingClientRect();
+      const point = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      const target = Number.isFinite(point.x) && Number.isFinite(point.y) && document.elementFromPoint?.(point.x, point.y);
+      if (target && (target === sends[0] || sends[0].contains(target))) return { point };
+    }
+    if (sends.length === 1 && action === "send") { sends[0].click(); return { clicked: true }; }
+  }
+  // Clear only this attempt's text, retaining its verified app chip.
+  if (action === "prepare" && selectDraft()) document.execCommand("delete");
   return { ready: false, clicked: false, phase };
 }
