@@ -298,6 +298,13 @@ export class ContinuationStore {
             noteBrowserObservation(w, browserObservationEvidence(w, observation) ?? { phase: "unknown", observedAt: now });
             recordCloudOutcome(w, observation, cloudSnapshot);
             w.observation = observation;
+            // Delivery and terminal evidence must belong to the registered account.
+            // In particular, neither a marker nor completion controls override it.
+            if (observation.chatUrl === w.chatUrl && w.expectedAccount && !matchesContext(w, observation)) {
+                w.failure = null;
+                w.reason = this.blockReason(w, now) ?? "account_unconfirmed";
+                return w;
+            }
             if (observation.chatUrl === w.chatUrl && ACTIONABLE_PHASES.includes(observation.phase))
                 w.lastActionableAt = now;
             // Tags come from the page's own conversation response, so they belong to this chat.

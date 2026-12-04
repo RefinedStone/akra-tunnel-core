@@ -93,3 +93,31 @@ test("default core host serves a busy frontend through the owner broker and reop
   assert.equal(classifierCalls, 0);
   assert.equal(views, 0);
 });
+
+test("terminal observations require the expected account before updating a pending marker or completing", async t => {
+  for (const pending of [false, true]) {
+    for (const account of [null, "other@example.invalid"]) {
+      const home = await temporary(t);
+      let now = 100_000;
+      let store = new ContinuationStore(home, () => now); await store.load();
+      const expectedAccount = "fixture@example.invalid";
+      const watch = await store.start(input({ expectedAccount }));
+      let marker;
+      if (pending) {
+        await store.observe(watch.id, failure({ account: expectedAccount })); now += 10_000;
+        await store.observe(watch.id, failure({ account: expectedAccount }));
+        marker = (await store.claim(watch.id, "browser")).attempt.marker;
+      }
+      const complete = failure({ phase: "complete", account, ...(marker ? { latestUserText: marker, assistantProgress: true } : {}) });
+      const rejected = await store.observe(watch.id, complete);
+      assert.equal(rejected.enabled, true);
+      assert.equal(rejected.checkpoint.stage, "active");
+      assert.equal(rejected.reason, "account_unconfirmed");
+      if (pending) assert.equal(rejected.attempts[0].status, "sending");
+      store = new ContinuationStore(home, () => now); await store.load();
+      const accepted = await store.observe(watch.id, { ...complete, account: expectedAccount });
+      assert.equal(accepted.enabled, false);
+      assert.equal(accepted.checkpoint.stage, "complete");
+    }
+  }
+});
