@@ -260,12 +260,6 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
       ? children.map(read).join("\n") : read(content);
   };
   const preparedText = chip ? "\n" + draft : draft;
-  // A draft left by an earlier failed attempt starts with its own marker line. It blocks every
-  // later job, so focus removes it; any other draft belongs to the user and stays.
-  if (action === "focus" && !chip && /^\[akra-chat:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\]$/i.test(exact().split("\n")[0])) {
-    if (selectDraft()) document.execCommand("delete");
-    return { ready: false, phase, diagnostic: { ...diagnose("akra_draft"), cleared: !textOf() } };
-  }
   // Removes only this job's own unchanged draft.
   if (action === "clear") {
     if (exact() === preparedText && selectDraft()) document.execCommand("delete");

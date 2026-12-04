@@ -84,14 +84,9 @@ test("real composer: clear removes only this job's unchanged draft", () => {
   edited.close();
 });
 
-test("real composer: focus removes a draft an earlier attempt left, and keeps every other draft", () => {
-  const left = page(["[akra-chat:11111111-2222-4333-8444-555555555555]", "", "T"]);
-  const cleared = left.run("focus");
-  assert.deepEqual([cleared.ready, cleared.diagnostic.check, cleared.diagnostic.cleared], [false, "akra_draft", true]);
-  assert.deepEqual(left.run("focus"), { ready: true });
-  assert.deepEqual(left.commands, ["delete"]);
-  left.close();
-  for (const lines of [["T"], ["T", "[akra-chat:11111111-2222-4333-8444-555555555555]"], ["[akra-chat:not-a-marker]", "", "T"]]) {
+test("real composer: focus never removes a draft, even one that starts with an Akra marker", () => {
+  // A marker line cannot prove the rest is unchanged; the user may have edited it.
+  for (const lines of [["T"], ["[akra-chat:11111111-2222-4333-8444-555555555555]", "", "T"], ["T", "[akra-chat:11111111-2222-4333-8444-555555555555]"]]) {
     const user = page(lines);
     const kept = user.run("focus");
     assert.deepEqual([kept.ready, kept.diagnostic.check], [false, "draft_present"], lines.join("|"));
