@@ -116,6 +116,18 @@ test("a visible handoff card blocks with its reason and gives the Stay position 
   }
 });
 
+test("the handoff card after a later user turn is reported but gives no Stay position to an older request", () => {
+  const later = `<div data-message-author-role="user">later</div>`;
+  const older = run(`<main>${user}${answer("")}${later}${card()}</main>${composer}`, { action: "observe" }, conversation, "#stay");
+  assert.deepEqual([older.phase, older.reason, older.markerObserved, older.stay, older.handoffId], ["blocked", "chat_work_handoff", true, undefined, undefined]);
+  const own = run(`<main>${later}${answer("x")}${user}${card()}</main>${composer}`, { action: "observe" }, conversation, "#stay");
+  assert.deepEqual([own.reason, own.stay], ["chat_work_handoff", { x: 5, y: 5 }]);
+  assert.equal(typeof own.handoffId, "string");
+  // Without the request marker no turn is bound, so nothing can be clicked.
+  const unbound = run(`<main>${later}${card()}</main>${composer}`, { action: "observe" }, conversation, "#stay");
+  assert.deepEqual([unbound.reason, unbound.stay], ["chat_work_handoff", undefined]);
+});
+
 test("a collapsed handoff card in Previous activity is still reported, with no position", () => {
   const collapsed = `<details><summary>Previous activity</summary>${card({ hidden: ' style="display:none"' })}</details>`;
   const seen = run(`<main>${user}${collapsed}</main>${composer}`, { action: "observe" }, conversation, "#stay");

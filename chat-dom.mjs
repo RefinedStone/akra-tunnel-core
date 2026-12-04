@@ -139,9 +139,10 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
     if (phase !== "complete") phase = gate.phase;
     issue = gate.reason;
   }
+  // The card follows the last user turn, so only that turn's request may click Stay.
   if (action === "observe") return {
     phase, ...(issue ? { reason: issue } : {}), markerObserved: !!matched, markerCount: matches.length, assistantProgress: !!result || phase === "running",
-    ...(phase === "complete" ? { result } : {}), ...(issue === "chat_work_handoff" && stay ? { stay, handoffId } : {}),
+    ...(phase === "complete" ? { result } : {}), ...(issue === "chat_work_handoff" && stay && matched && matched === last ? { stay, handoffId } : {}),
     ...(prompt && phase === "blocked" && issue === "approval" ? { approval: prompt } : {}),
     ...(matched && /^\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(location.pathname) ? { chatUrl: location.origin + location.pathname } : {}),
   };
