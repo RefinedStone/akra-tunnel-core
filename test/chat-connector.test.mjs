@@ -1,0 +1,180 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { JSDOM } from "jsdom";
+import { acquireHostLease, ChatSessionService } from "../chat.mjs";
+import { chatDom } from "../chat-dom.mjs";
+
+const fixture = await readFile(new URL("./fixtures/chat-connector.html", import.meta.url), "utf8");
+const connector = { name: "Akra Tunnel", appId: "asdk_app_tunnel" };
+const request = { requestId: "job", session: { mode: "new" }, instruction: "fixture", maxResumes: 0 };
+
+// Runs the shipped page functions in the fixture the way PagePort serializes them.
+// `pick` is the menu's native response to a click: the app id of the chip it renders.
+// `edit` changes the fixture first. `onInsert` runs after each native text insertion.
+async function harness(t, { pick = button => button.dataset.appId, edit = () => {}, onInsert = () => {} } = {}) {
+  const home = await mkdtemp(path.join(os.tmpdir(), "akra-core-connector-"));
+  t.after(() => rm(home, { force: true, recursive: true }));
+  const lease = await acquireHostLease(home);
+  const { window } = new JSDOM(fixture, { url: "https://chatgpt.com/", runScripts: "outside-only" });
+  window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 10, height: 10 });
+  const { document } = window;
+  edit(document);
+  const composer = document.querySelector("#prompt-textarea");
+  const state = { sends: 0, picks: 0, inserted: [] };
+  const send = document.querySelector('[data-testid="send-button"]');
+  document.addEventListener("click", event => { if (event.target !== send) state.picks++; });
+  send.addEventListener("click", () => state.sends++);
+  for (const button of document.querySelectorAll('[role="listbox"] [role="button"]')) {
+    button.addEventListener("click", () => {
+      const chip = document.createElement("span");
+      chip.setAttribute("app-mention-path", "app://" + pick(button));
+      chip.setAttribute("app-mention-name", button.textContent);
+      chip.append(document.createElement("img"), button.textContent);
+      composer.replaceChildren(chip, " ");
+    });
+  }
+  const page = {
+    url: () => window.location.href,
+    load: async url => assert.equal(url, "https://chatgpt.com/"),
+    focus: () => {},
+    insertText: text => { state.inserted.push(text); composer.append(text); onInsert(text, composer); },
+    evaluate: async (fn, args) => window.eval(`(${fn})(${JSON.stringify(args)})`),
+  };
+  const service = new ChatSessionService({ home, lease, pageFor: () => page, readinessMs: 0 });
+  return { service, state, composer, page };
+}
+
+test("connector is picked through the shared mention menu, confirmed and sent once after its chip", async t => {
+  const f = await harness(t);
+  const result = await f.service.submit({ ...request, connector });
+  assert.equal(result.delivery, "host_acknowledged");
+  assert.equal(result.reason, undefined);
+  assert.equal(f.state.sends, 1);
+  assert.equal(f.state.picks, 1);
+  assert.deepEqual(f.state.inserted.slice(0, 2), ["@", "Akra Tunnel"]);
+  const chip = f.composer.firstChild;
+  assert.equal(chip.getAttribute("app-mention-path"), "app://asdk_app_tunnel");
+  assert.match(f.composer.textContent, /^Akra Tunnel \n\[akra-chat:[a-f0-9-]+\]\n\nfixture$/);
+});
+
+test("an app name missing from the menu is not_sent and never clicks send", async t => {
+  const f = await harness(t);
+  const result = await f.service.submit({ ...request, connector: { name: "Missing App", appId: "asdk_app_missing" } });
+  assert.equal(result.delivery, "not_sent");
+  assert.equal(result.reason, "connector_not_found");
+  assert.equal(f.state.picks, 0);
+  assert.equal(f.state.sends, 0);
+  assert.ok(!f.composer.textContent.includes("[akra-chat:"));
+});
+
+test("a chip for another app fails confirmation, is not_sent and never clicks send", async t => {
+  const f = await harness(t, { pick: () => "asdk_app_other" });
+  const result = await f.service.submit({ ...request, connector });
+  assert.equal(result.delivery, "not_sent");
+  assert.equal(result.reason, "connector_unconfirmed");
+  assert.equal(f.state.picks, 1);
+  assert.equal(f.state.sends, 0);
+  // A repeated submit returns the stored outcome and does not retry.
+  assert.equal((await f.service.submit({ ...request, connector })).reason, "connector_unconfirmed");
+  assert.equal(f.state.sends, 0);
+});
+
+test("without a connector the composer is sent as plain text and the menu is never used", async t => {
+  const f = await harness(t);
+  const result = await f.service.submit(request);
+  assert.equal(result.delivery, "host_acknowledged");
+  assert.equal(f.state.sends, 1);
+  assert.equal(f.state.picks, 0);
+  assert.equal(f.state.inserted.length, 1);
+  assert.match(f.state.inserted[0], /^\[akra-chat:[a-f0-9-]+\]\n\nfixture$/);
+});
+
+test("without a connector a chip already in the composer still blocks the send", async t => {
+  const f = await harness(t);
+  f.composer.innerHTML = '<span app-mention-path="app://asdk_app_tunnel">Akra Tunnel</span>';
+  const result = await f.service.submit(request);
+  assert.equal(result.delivery, "not_sent");
+  assert.equal(f.state.sends, 0);
+});
+
+test("an invalid connector is rejected before any page work", async t => {
+  const f = await harness(t);
+  for (const bad of [{ name: "Akra Tunnel" }, { name: "", appId: "asdk_app_tunnel" }, { name: "x", appId: "other" }, "Akra Tunnel"]) {
+    assert.throws(() => f.service.submit({ ...request, connector: bad }), /CHAT_REQUEST_INVALID/);
+  }
+  assert.equal(f.state.inserted.length, 0);
+});
+
+test("without an open mention menu a same-label button elsewhere is never clicked", async t => {
+  const f = await harness(t, { edit: document => {
+    document.querySelector('[role="listbox"]').remove();
+    document.body.insertAdjacentHTML("beforeend", '<button type="button">Akra Tunnel</button>');
+  } });
+  const result = await f.service.submit({ ...request, connector });
+  assert.equal(result.reason, "connector_not_found");
+  assert.equal(f.state.picks, 0);
+  assert.equal(f.state.sends, 0);
+});
+
+test("a disabled menu entry is never clicked", async t => {
+  const f = await harness(t, { edit: document => {
+    document.querySelector('[data-app-id="asdk_app_tunnel"]').setAttribute("aria-disabled", "true");
+  } });
+  const result = await f.service.submit({ ...request, connector });
+  assert.equal(result.reason, "connector_not_found");
+  assert.equal(f.state.picks, 0);
+  assert.equal(f.state.sends, 0);
+});
+
+for (const [name, change] of [
+  ["replaced by another app", chip => chip.setAttribute("app-mention-path", "app://asdk_app_other")],
+  ["renamed with the same app id", chip => chip.setAttribute("app-mention-name", "Other App")],
+  ["removed", chip => chip.remove()],
+]) {
+  test(`a chip ${name} after confirmation is not_sent and never clicks send`, async t => {
+    const f = await harness(t, { onInsert: (text, composer) => {
+      if (text.includes("[akra-chat:")) change(composer.querySelector("[app-mention-path]"));
+    } });
+    const result = await f.service.submit({ ...request, connector });
+    assert.equal(result.delivery, "not_sent");
+    assert.equal(result.reason, "connector_unconfirmed");
+    assert.equal(f.state.sends, 0);
+  });
+}
+
+test("a connector object changed while the request waits is not used", async t => {
+  const f = await harness(t);
+  const mutable = { ...connector };
+  const pending = f.service.submit({ ...request, connector: mutable });
+  Object.assign(mutable, { name: "Other App", appId: "asdk_app_other" });
+  assert.equal((await pending).delivery, "host_acknowledged");
+  assert.equal(f.composer.firstChild.getAttribute("app-mention-path"), "app://asdk_app_tunnel");
+  await assert.rejects(f.service.submit({ ...request, connector: mutable }), /CHAT_REQUEST_CONFLICT/);
+});
+
+test("the marker after a chip is observed in the sent user message", async t => {
+  const f = await harness(t);
+  await f.service.submit({ ...request, connector });
+  const draft = f.composer.textContent;
+  const marker = draft.match(/\[akra-chat:[a-f0-9-]+\]/)[0];
+  const message = f.composer.ownerDocument.createElement("div");
+  message.setAttribute("data-message-author-role", "user");
+  message.append(f.composer.firstChild.cloneNode(true), draft.slice(draft.indexOf("\n")));
+  f.composer.replaceChildren();
+  f.composer.ownerDocument.querySelector("main").prepend(message);
+  const observed = await f.page.evaluate(chatDom, { action: "observe", marker, expectedUrl: "https://chatgpt.com/" });
+  assert.equal(observed.markerObserved, true);
+});
+
+test("a failed selection leaves the composer as is and the next job on the same page fails closed", async t => {
+  const f = await harness(t, { pick: () => "asdk_app_other" });
+  assert.equal((await f.service.submit({ ...request, connector })).reason, "connector_unconfirmed");
+  const residue = f.composer.innerHTML;
+  const next = await f.service.submit({ ...request, requestId: "next" });
+  assert.equal(next.delivery, "not_sent");
+  assert.equal(f.composer.innerHTML, residue);
+  assert.equal(f.state.sends, 0);
+});
