@@ -352,3 +352,18 @@ test("a changed composer or destination at the final confirmation dispatches not
   assert.equal(f.attaches, 0);
   assert.deepEqual(f.input, []);
 });
+
+test("a port that cannot attach gets no draft and an already attached port is reused", async t => {
+  const f = await harness(t);
+  f.useCdp({ attached: false, failAttach: true });
+  const failed = await f.make(f.lease).submit(request);
+  assert.deepEqual([failed.delivery, failed.phase], ["not_sent", "load_failed"]);
+  assert.deepEqual(f.input, []);
+  assert.equal(f.prepares, 0);
+  const g = await harness(t);
+  g.useCdp({ attached: true });
+  g.sample({ phase: "running", markerObserved: true });
+  assert.equal((await g.make(g.lease).submit(request)).delivery, "host_acknowledged");
+  assert.equal(g.attaches, 0);
+  assert.equal(g.presses(), 1);
+});

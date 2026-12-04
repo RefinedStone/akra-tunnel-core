@@ -100,7 +100,7 @@ test("a Work conversation or a selected Work composer is refused before input", 
 
 // Plain-text editing as a contenteditable composer does it: one paragraph per line, and an empty
 // line keeps its placeholder <br>. `shortcuts` mimics the Markdown rewrite typed input receives.
-function prepare(draft, { body = composer, shortcuts = false, covered = false } = {}) {
+function prepare(draft, { body = composer, shortcuts = false, covered = false, chip } = {}) {
   const { window } = new JSDOM(`<!doctype html><body>${body}</body>`, { url: home });
   const { document } = window;
   window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 10, height: 10, left: 20, top: 30 });
@@ -113,22 +113,29 @@ function prepare(draft, { body = composer, shortcuts = false, covered = false } 
     const target = document.activeElement?.value !== undefined ? document.activeElement : document.getSelection().anchorNode;
     if (target.value !== undefined) { target.value = command === "insertText" ? value : ""; return true; }
     const lines = command === "insertText" ? value.split("\n") : [""];
-    target.replaceChildren(...lines.map(line => {
+    const range = document.getSelection().getRangeAt(0);
+    const chipped = chip && document.querySelector("[app-mention-path]");
+    if (chipped) range.deleteContents();
+    const nodes = (chipped ? lines.slice(1) : lines).map(line => {
       const heading = shortcuts && line.startsWith("# ");
       const node = document.createElement(heading ? "h1" : "p");
       node.innerHTML = line ? (shortcuts ? line.replace(/^# /, "").replace(/`([^`]*)`/g, "<code>$1</code>") : "") : "<br>";
       if (line && !shortcuts) node.textContent = line;
       return node;
-    }));
+    });
+    if (chipped) {
+      range.insertNode(document.createTextNode(lines[0]));
+      document.querySelector("#prompt-textarea").append(...nodes);
+    } else target.replaceChildren(...nodes);
     return true;
   };
   const globals = { document, location: window.location, getComputedStyle: window.getComputedStyle, Node: window.Node };
   const saved = Object.fromEntries(Object.keys(globals).map(key => [key, globalThis[key]]));
   Object.assign(globalThis, globals);
   try {
-    const result = chatDom({ action: "prepare", marker, draft, expectedUrl: home, bootstrap: true });
+    const result = chatDom({ action: "prepare", marker, draft, expectedUrl: home, bootstrap: true, chip });
     const editor = document.querySelector("#prompt-textarea");
-    return { result, clicks, commands, left: editor.value ?? editor.textContent };
+    return { result, clicks, commands, left: editor.value ?? editor.textContent, chips: editor.querySelectorAll("[app-mention-path]").length };
   } finally { Object.assign(globalThis, saved); window.close(); }
 }
 
@@ -183,4 +190,16 @@ test("prepare preserves a user draft inserted after readiness and rejects a cove
   assert.equal(covered.result.point, undefined);
   assert.equal(covered.clicks, 0);
   assert.equal(covered.left, "");
+});
+
+test("prepare keeps the confirmed connector chip and puts the draft on its own line after it", () => {
+  const chip = { name: "Akra Tunnel", appId: "asdk_app_tunnel" };
+  const body = '<form><div id="prompt-textarea" contenteditable="true"><p><span app-mention-path="app://asdk_app_tunnel" app-mention-name="Akra Tunnel">Akra Tunnel</span> </p></div><button data-testid="send-button">s</button></form>';
+  const draft = marker + "\n\n# fixture";
+  const kept = prepare(draft, { body, chip });
+  assert.deepEqual([kept.result, kept.chips, kept.commands, kept.clicks], [{ point: { x: 25, y: 35 } }, 1, ["insertText"], 0]);
+  assert.equal(kept.left, "Akra Tunnel" + marker + "# fixture");
+  const other = prepare(draft, { body, chip: { ...chip, appId: "asdk_app_other" } });
+  assert.deepEqual([other.result.reason, other.commands, other.clicks], ["connector_unconfirmed", [], 0]);
+  assert.equal(prepare(draft, { body }).result.point, undefined);
 });
