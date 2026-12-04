@@ -27,6 +27,21 @@ const cooldownSteps = [5 * 60_000, 15 * 60_000, 30 * 60_000];
 // Card text goes only to the caller that observes it; the job file keeps the card id.
 const withApproval = (observation, live) => live?.approval && observation.phase === "blocked" ? { ...observation, approval: live.approval } : observation;
 const systemClock = { now: () => Date.now(), sleep: ms => delay(ms) };
+// Keep each card's first decision window and click journal even when the renderer
+// loses a sample, briefly removes a card, or shows another card before this one.
+function rememberApproval(record, approval, now) {
+  const history = record.approvalHistory ??= [];
+  // Older records have only the latest approval; migrate it without resetting time.
+  if (record.approval && !history.some(entry => entry.id === record.approval.id)) history.push(record.approval);
+  if (!approval) return undefined;
+  let entry = history.find(item => item.id === approval.id);
+  if (!entry) {
+    entry = { id: approval.id, seenAt: now };
+    history.push(entry);
+  }
+  return entry;
+}
+
 
 export class ChatSessionService {
   #home;
@@ -235,10 +250,7 @@ export class ChatSessionService {
         if (record.mode !== "temporary" && conversationUrl(observation.chatUrl)) record.chatUrl = observation.chatUrl;
       }
       if (observation.result) record.result = observation.result;
-      // The decision time starts when a card is first seen.
-      if (observation.approval?.id !== record.approval?.id) {
-        record.approval = observation.approval ? { id: observation.approval.id, seenAt: this.#clock.now() } : undefined;
-      }
+      record.approval = rememberApproval(record, observation.approval, this.#clock.now());
       if (observation.phase === "complete") record.recovery = "none";
     };
     let current = await this.#settle(page, record, await this.#sample(page, record, true).catch(() => ({ phase: "load_failed" })));
@@ -291,12 +303,19 @@ export class ChatSessionService {
       if (!record) return null;
       const refuse = reason => ({ clicked: false, reason, observation: publicObservation(record) });
       if (record.approval?.id !== cardId) return refuse("approval_changed");
+      record.approval = rememberApproval(record, record.approval, this.#clock.now());
       // Persisted before the click: a card is clicked at most once, also across restarts.
       if (record.approval.clicked) return refuse("approval_repeated");
       const page = await this.#pageFor(requestId);
       const cdp = page.cdp;
       if (!cdp) return refuse("cdp_unavailable");
       const deadline = record.approval.seenAt + this.#approvalMs;
+      if (this.#clock.now() >= deadline) return refuse("approval_timeout");
+      this.#assertActive(page);
+      try {
+        if (!cdp.isAttached()) await cdp.attach("1.3");
+        if (!cdp.isAttached()) return refuse("cdp_unavailable");
+      } catch { return refuse("cdp_unavailable"); }
       const look = async () => {
         this.#assertActive(page);
         return page.evaluate(chatDom, { action: "approve", marker: record.marker, expectedUrl: await page.url(), cardId, choice: decision === "deny" ? "deny" : "allow" });
@@ -312,8 +331,8 @@ export class ChatSessionService {
       record.approval.clicked = true;
       await save(record);
       this.#assertActive(page);
-      if (!cdp.isAttached()) cdp.attach("1.3");
       for (const type of ["mousePressed", "mouseReleased"]) {
+        this.#assertActive(page);
         await cdp.sendCommand("Input.dispatchMouseEvent", { type, x: target.x, y: target.y, button: "left", clickCount: 1 });
       }
       const until = this.#clock.now() + 5_000;

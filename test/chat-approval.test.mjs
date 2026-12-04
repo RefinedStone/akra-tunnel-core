@@ -88,18 +88,22 @@ async function harness(t, { cdp = true, approvalMs = 60_000 } = {}) {
   let marker;
   const commands = [];
   const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; onSleep(); } };
-  let onSleep = () => {};
+  let onSleep = () => {}, observeFailures = 0, attachFailure = false;
   const page = {
     url: () => conversation,
     load: async () => {},
     focus: () => {},
     insertText(text) { marker = text.split("\n")[0]; b.document.querySelector("#prompt-textarea").textContent = text; },
-    evaluate: async (fn, args) => b.evaluate(fn, args),
+    evaluate: async (fn, args) => {
+      if (args.action === "observe" && observeFailures-- > 0) throw new Error("RENDERER_UNAVAILABLE");
+      return b.evaluate(fn, args);
+    },
     ...(cdp ? { cdp: {
       attached: false,
-      attach() { this.attached = true; },
+      attach() { if (attachFailure) throw new Error("CDP_ATTACH_FAILED"); this.attached = true; },
       isAttached() { return this.attached; },
       async sendCommand(method, params) {
+        assert.equal(this.attached, true);
         commands.push(method);
         // A press and a release on the same point make one click.
         if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") b.document.elementFromPoint(params.x, params.y).click();
@@ -107,10 +111,13 @@ async function harness(t, { cdp = true, approvalMs = 60_000 } = {}) {
       on() {},
     } } : {}),
   };
-  const host = new ChatSessionService({ home, lease, pageFor: () => page, readinessMs: 0, settleMs: 0, clock, approvalMs });
+  const make = current => new ChatSessionService({ home, lease: current, pageFor: () => page, readinessMs: 0, settleMs: 0, clock, approvalMs });
+  const host = make(lease);
   assert.equal((await host.submit({ requestId: "job", session: { mode: "continue", chatUrl: conversation }, instruction: "fixture", maxResumes: 0 })).delivery, "host_acknowledged");
   const turn = html => b.body(`<main>${userTurn(marker)}<div data-message-author-role="assistant">${html}</div></main>`);
-  return { home, host, b, clock, commands, turn, onSleep(callback) { onSleep = callback; } };
+  return { home, host, b, clock, commands, turn, lease, make,
+    failObservations(count = 1) { observeFailures = count; }, failAttach(value) { attachFailure = value; },
+    onSleep(callback) { onSleep = callback; } };
 }
 
 test("allow_once clicks Allow once exactly once and confirms the card is gone", async t => {
@@ -193,4 +200,64 @@ test("a changed card, duplicate buttons, missing CDP or an expired decision clic
   const seen = await g.host.observe("job");
   assert.equal((await g.host.resolveApproval("job", { cardId: seen.approval.id, decision: "allow_once" })).reason, "cdp_unavailable");
   assert.deepEqual(g.b.clicks, []);
+});
+
+test("failed observations and restart preserve the same card's dispatched decision", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  f.b.document.addEventListener("click", event => event.stopImmediatePropagation(), { capture: true });
+  const id = (await f.host.observe("job")).approval.id;
+  assert.equal((await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" })).reason, "approval_unconfirmed");
+  f.failObservations();
+  assert.equal((await f.host.observe("job")).phase, "load_failed");
+  await f.lease.release();
+  const lease = await acquireHostLease(f.home);
+  const restarted = f.make(lease);
+  assert.equal((await restarted.observe("job")).approval.id, id);
+  assert.equal((await restarted.resolveApproval("job", { cardId: id, decision: "allow_once" })).reason, "approval_repeated");
+  assert.equal(f.commands.length, 2);
+  await lease.release();
+});
+
+test("an absent card keeps its original decision deadline when the same element returns", async t => {
+  const f = await harness(t, { approvalMs: 1000 });
+  f.turn(card());
+  const id = (await f.host.observe("job")).approval.id;
+  const original = f.b.document.querySelector("[data-card]");
+  const container = original.parentElement;
+  original.remove();
+  await f.host.observe("job");
+  f.clock.at += 1000;
+  container.append(original);
+  assert.equal((await f.host.observe("job")).approval.id, id);
+  assert.equal((await f.host.resolveApproval("job", { cardId: id, decision: "deny" })).reason, "approval_timeout");
+  assert.deepEqual(f.commands, []);
+});
+
+test("a previously dispatched card cannot be clicked again after a different card was observed", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  f.b.document.addEventListener("click", event => event.stopImmediatePropagation(), { capture: true });
+  const first = f.b.document.querySelector("[data-card]");
+  const firstId = (await f.host.observe("job")).approval.id;
+  await f.host.resolveApproval("job", { cardId: firstId, decision: "deny" });
+  f.turn(card("en", { app: "Another fixture app" }));
+  const secondId = (await f.host.observe("job")).approval.id;
+  assert.notEqual(secondId, firstId);
+  f.b.document.querySelector("[data-card]").replaceWith(first);
+  assert.equal((await f.host.observe("job")).approval.id, firstId);
+  assert.equal((await f.host.resolveApproval("job", { cardId: firstId, decision: "deny" })).reason, "approval_repeated");
+  assert.equal(f.commands.length, 2);
+});
+
+test("CDP attach failure dispatches nothing and does not consume the approval decision", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  const id = (await f.host.observe("job")).approval.id;
+  f.failAttach(true);
+  assert.equal((await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" })).reason, "cdp_unavailable");
+  assert.deepEqual(f.commands, []);
+  f.failAttach(false);
+  assert.equal((await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" })).clicked, true);
+  assert.deepEqual(f.b.clicks, ["Allow once"]);
 });
