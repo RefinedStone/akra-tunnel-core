@@ -194,6 +194,37 @@ test("no click while Stop is visible; after the decision time nothing is clicked
   assert.deepEqual([(await f.host.observe("job")).phase, (await f.host.observe("job")).reason], ["blocked", "approval"]);
 });
 
+test("a blocked Stop that cannot click permanently cancels approvals across restart", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  const id = (await f.host.observe("job")).approval.id;
+  const stopped = await f.host.stop("job");
+  assert.equal(stopped.phase, "blocked");
+  assert.equal(stopped.approvalCancelled, true);
+  await f.lease.release();
+  const lease = await acquireHostLease(f.home);
+  try {
+    const restarted = f.make(lease);
+    assert.equal((await restarted.observe("job")).approvalCancelled, true);
+    for (const decision of ["allow_once", "deny"]) {
+      const result = await restarted.resolveApproval("job", { cardId: id, decision });
+      assert.deepEqual([result.clicked, result.reason], [false, "approval_cancelled"]);
+    }
+    assert.deepEqual([f.b.clicks, f.commands], [[], []]);
+  } finally { await lease.release(); }
+});
+
+test("explicit cancellation persists even without touching Stop", async t => {
+  const f = await harness(t);
+  f.turn(card());
+  const id = (await f.host.observe("job")).approval.id;
+  assert.equal(await f.host.cancelApproval("job"), true);
+  const result = await f.host.resolveApproval("job", { cardId: id, decision: "allow_once" });
+  assert.deepEqual([result.clicked, result.reason], [false, "approval_cancelled"]);
+  assert.deepEqual([f.b.clicks, f.commands], [[], []]);
+  await f.lease.release();
+});
+
 test("a click waits until Stop disappears", async t => {
   const f = await harness(t);
   f.turn(card() + stopButton);

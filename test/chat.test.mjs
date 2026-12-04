@@ -84,6 +84,10 @@ test("new job clicks once, matches delivery and preserves its finished result ac
   const next = await acquireHostLease(f.home);
   const restarted = f.make(next);
   assert.equal(await restarted.readResult("job"), "answer");
+  const evidence = await restarted.readResultEvidence("job");
+  assert.equal(evidence.text, "answer");
+  assert.match(evidence.marker, /^\[akra-chat:[a-f0-9-]{36}\]$/);
+  assert.equal(await restarted.readResultEvidence("missing"), null);
   await restarted.submit(request);
   await assert.rejects(restarted.submit({ ...request, instruction: "different" }), /CHAT_REQUEST_CONFLICT/);
   assert.equal(f.clicks, 1);
