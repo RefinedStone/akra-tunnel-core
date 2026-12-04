@@ -44,8 +44,6 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   const stay = stayAt && handoff.contains(document.elementFromPoint?.(stayAt.x, stayAt.y) ?? null) ? stayAt : undefined;
   const reason = login ? "login" : challenge ? "cloudflare" : expired ? "session_expired" : handoff ? "chat_work_handoff" : approval ? "approval" : undefined;
   let gate = reason ? { phase: "blocked", reason } : limited ? { phase: "limited", reason: "rate_limited" } : null;
-  // Observation still reports the marker and URL below; every other action stops here.
-  if (gate && action !== "observe") return { ...gate, ready: false, clicked: false };
   const hasMarker = node => String(node.innerText ?? node.textContent).split(/\r?\n/).some(line => line.trim() === marker)
     || normalize(node.textContent).startsWith(marker + " ");
   const matched = turns.findLast(hasMarker);

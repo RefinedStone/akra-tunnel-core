@@ -86,6 +86,19 @@ async function harness(t, { cdp = true, approvalMs = 60_000 } = {}) {
   const b = browser();
   b.body(`<form><div id="prompt-textarea" contenteditable="true"></div><button type="button" data-testid="send-button">s</button></form>`);
   let marker;
+  // Exercise the actual trusted-send bootstrap before the approval scenario.
+  b.document.execCommand = (command, _ui, text) => {
+    const editor = b.document.querySelector("#prompt-textarea");
+    if (command === "insertText") { editor.textContent = text; marker = text.split("\n")[0]; }
+    else if (command === "delete") editor.replaceChildren();
+    return true;
+  };
+  b.document.querySelector('[data-testid="send-button"]').addEventListener("click", () => {
+    const main = b.document.createElement("main");
+    main.innerHTML = userTurn(marker);
+    b.document.body.prepend(main);
+    b.document.querySelector("#prompt-textarea").replaceChildren();
+  });
   const commands = [];
   const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; onSleep(); } };
   let onSleep = () => {}, observeFailures = 0, attachFailure = false;
@@ -114,6 +127,9 @@ async function harness(t, { cdp = true, approvalMs = 60_000 } = {}) {
   const make = current => new ChatSessionService({ home, lease: current, pageFor: () => page, readinessMs: 0, settleMs: 0, clock, approvalMs });
   const host = make(lease);
   assert.equal((await host.submit({ requestId: "job", session: { mode: "continue", chatUrl: conversation }, instruction: "fixture", maxResumes: 0 })).delivery, "host_acknowledged");
+  // Approval tests begin after send and exercise a fresh detached transport.
+  commands.length = 0;
+  if (page.cdp) page.cdp.attached = false;
   const turn = html => b.body(`<main>${userTurn(marker)}<div data-message-author-role="assistant">${html}</div></main>`);
   return { home, host, b, clock, commands, turn, lease, make,
     failObservations(count = 1) { observeFailures = count; }, failAttach(value) { attachFailure = value; },

@@ -28,6 +28,7 @@ async function fixture(t, { attached = false } = {}) {
       assert.equal(this.attached, true, "the CDP session must be attached before dispatch");
       assert.equal(method, "Input.dispatchMouseEvent");
       calls.push(args.type);
+      if (args.x === 1) { if (args.type === "mouseReleased") url = conversation; return; }
       if (dispatchFailure) throw new Error("CLICK_RESPONSE_LOST");
       if (args.type === "mouseReleased") sample = afterClick;
     },
@@ -36,6 +37,7 @@ async function fixture(t, { attached = false } = {}) {
     cdp, url: () => url, load: async value => { url = value; }, focus() {}, insertText() {},
     async evaluate(_fn, args) {
       if (args.action === "focus") return { ready: true };
+      if (["prepare", "confirm"].includes(args.action)) return { point: { x: 1, y: 1 } };
       if (args.action === "send") { url = conversation; return { clicked: true }; }
       if (args.action === "chat_mode") return { ready: true };
       if (sampleFailure) throw new Error("RENDERER_UNAVAILABLE");
@@ -43,7 +45,8 @@ async function fixture(t, { attached = false } = {}) {
     },
   };
   const host = new ChatSessionService({ home, lease, pageFor: () => page, readinessMs: 0, settleMs: 50, clock });
-  await host.submit(request);
+  assert.equal((await host.submit(request)).delivery, "host_acknowledged");
+  calls.length = 0; cdp.attached = attached;
   return { host, calls, sleeps,
     sample(value) { sample = value; }, afterClick(value) { afterClick = value; },
     onSleep(value) { onSleep = value; }, failAttach(value) { attachFailure = value; },

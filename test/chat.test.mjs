@@ -272,8 +272,9 @@ async function handoffPage(t, { cdp = true, closes = true, url = "https://chatgp
   window.HTMLElement.prototype.getBoundingClientRect = function () {
     return { width: 10, height: 10, top: 0, left: { stay: 100, work: 300 }[this.id] ?? 0 };
   };
-  document.elementFromPoint = x => (x >= 300 && x < 310 ? document.querySelector("#work") : x >= 100 && x < 110 ? document.querySelector("#stay") : null) ?? document.body;
+  document.elementFromPoint = x => (x >= 300 && x < 310 ? document.querySelector("#work") : x >= 100 && x < 110 ? document.querySelector("#stay") : x >= 0 && x < 10 ? document.querySelector('[data-testid="send-button"]') : null) ?? document.body;
   const composer = document.querySelector("#prompt-textarea");
+  document.execCommand = (command, _ui, text) => { composer.textContent = command === "insertText" ? text : ""; return true; };
   // Sending shows the turn and then the handoff card, as after a connector request.
   document.querySelector('[data-testid="send-button"]').addEventListener("click", () => {
     window.history.pushState({}, "", "/c/00000000-0000-4000-8000-000000000001");
@@ -302,6 +303,7 @@ async function handoffPage(t, { cdp = true, closes = true, url = "https://chatgp
     counts.mouse++;
     if (params.type !== "mouseReleased") return {};
     const target = document.elementFromPoint(params.x, params.y);
+    if (target.getAttribute("data-testid") === "send-button") target.click();
     if (target.id === "work") counts.work++;
     if (target.id === "stay") {
       counts.stay++;
@@ -321,7 +323,7 @@ test("the handoff card gets one trusted Stay click and the job goes on in Chat",
   assert.equal((await host.submit(request)).delivery, "host_acknowledged");
   const observed = await host.observe("job");
   assert.deepEqual([observed.phase, observed.reason, observed.chatUrl], ["unknown", undefined, conversation]);
-  assert.deepEqual(counts, { stay: 1, work: 0, keys: 0, inserts: 1, mouse: 2 });
+  assert.deepEqual(counts, { stay: 1, work: 0, keys: 0, inserts: 0, mouse: 5 });
 });
 
 test("a card that stays after the Stay click blocks the job and is never clicked again", async t => {
@@ -331,7 +333,7 @@ test("a card that stays after the Stay click blocks the job and is never clicked
     const observed = await host.observe("job");
     assert.deepEqual([observed.phase, observed.reason], ["blocked", "chat_work_handoff"]);
   }
-  assert.deepEqual(counts, { stay: 1, work: 0, keys: 0, inserts: 1, mouse: 2 });
+  assert.deepEqual(counts, { stay: 1, work: 0, keys: 0, inserts: 0, mouse: 5 });
 });
 
 test("without CDP the handoff card is only reported", async t => {
