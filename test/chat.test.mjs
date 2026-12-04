@@ -36,6 +36,7 @@ async function harness(t) {
         return { clicked: true };
       }
       if (args.action === "prepare") {
+        input.push(["prepare"]);
         assert.match(args.draft, /^\[akra-chat:[a-f0-9-]+\]\n\nfixture$/);
         return prepareReply;
       }
@@ -44,11 +45,20 @@ async function harness(t) {
     },
   };
   const make = (current, options) => new ChatSessionService({ home, lease: current, pageFor: () => page, readinessMs: 0, ...options });
-  const cdp = { async sendCommand(method, params) {
-    input.push([method, params.type]);
-    if (failInput && params.type === "mousePressed") throw new Error("RESPONSE_LOST");
-  } };
-  return { home, lease, make, clock, get clicks() { return clicks; }, loads, input,
+  // Starts detached, as a frontend may hand it over. A detached port rejects commands, as Electron's debugger does.
+  const cdp = { attached: false, failAttach: false,
+    isAttached() { return this.attached; },
+    attach(version) {
+      input.push(["attach", version]);
+      if (this.failAttach) throw new Error("ATTACH_FAILED");
+      this.attached = true;
+    },
+    async sendCommand(method, params) {
+      if (!this.attached) throw new Error("NOT_ATTACHED");
+      input.push([method, params.type]);
+      if (failInput && params.type === "mousePressed") throw new Error("RESPONSE_LOST");
+    } };
+  return { home, lease, make, clock, get clicks() { return clicks; }, loads, input, cdp,
     get draft() { return draft; },
     useCdp() { page.cdp = cdp; }, prepare(reply) { prepareReply = reply; }, failInput() { failInput = true; },
     presses: () => input.filter(([, type]) => type === "mousePressed").length,
@@ -258,7 +268,8 @@ test("a trusted send inserts in the page and presses the one send point once", a
   const host = f.make(f.lease);
   assert.equal((await host.submit(request)).delivery, "host_acknowledged");
   await host.submit(request);
-  assert.deepEqual(f.input, [["Input.dispatchMouseEvent", "mouseMoved"], ["Input.dispatchMouseEvent", "mousePressed"],
+  // The detached port is attached once, before any input.
+  assert.deepEqual(f.input, [["attach", "1.3"], ["prepare"], ["Input.dispatchMouseEvent", "mouseMoved"], ["Input.dispatchMouseEvent", "mousePressed"],
     ["Input.dispatchMouseEvent", "mouseReleased"]]);
   // Text never goes through page.insertText or CDP Input.insertText.
   assert.equal(f.draft, undefined);
@@ -271,7 +282,23 @@ test("a rejected draft or a missing send point presses nothing", async t => {
   f.prepare({ ready: false, clicked: false, phase: "unknown" });
   const rejected = await f.make(f.lease).submit(request);
   assert.deepEqual([rejected.delivery, rejected.phase], ["not_sent", "unknown"]);
-  assert.deepEqual(f.input, []);
+  assert.deepEqual(f.input, [["attach", "1.3"], ["prepare"]]);
+});
+
+test("a port that cannot attach gets no draft and no press and is not_sent", async t => {
+  const f = await harness(t);
+  f.useCdp();
+  f.cdp.failAttach = true;
+  const failed = await f.make(f.lease).submit(request);
+  assert.deepEqual([failed.delivery, failed.phase], ["not_sent", "load_failed"]);
+  assert.deepEqual(f.input, [["attach", "1.3"]]);
+  // An already attached port is used as it is.
+  const g = await harness(t);
+  g.useCdp();
+  g.cdp.attached = true;
+  g.sample({ phase: "running", markerObserved: true });
+  assert.equal((await g.make(g.lease).submit(request)).delivery, "host_acknowledged");
+  assert.equal(g.input.filter(([method]) => method === "attach").length, 0);
 });
 
 test("an unconfirmed trusted press is send_uncertain and never repeats across a restart", async t => {

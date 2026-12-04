@@ -147,6 +147,8 @@ export class ChatSessionService {
           // The draft is never inserted, so nothing can be sent.
         } else if (page.cdp) {
           this.#assertActive(page);
+          // Attach before the draft goes in: a port that cannot attach leaves no draft and is never send_uncertain.
+          if (!page.cdp.isAttached()) page.cdp.attach("1.3");
           const args = { marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue", chip: connector };
           const prepared = await page.evaluate(chatDom, { ...args, action: "prepare" });
           if (!prepared.point) {
