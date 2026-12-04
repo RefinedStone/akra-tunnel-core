@@ -21,6 +21,7 @@ async function harness(t) {
   let active = true, focusReply = null, onSleep = () => {}, onLoad = () => {};
   let prepareReply = { point: { x: 25, y: 35 } }, confirmReply, failInput = false, attached = true, failAttach = false, attaches = 0, prepares = 0;
   const input = [];
+  let onInput = () => {};
   const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; onSleep(); } };
   const page = {
     url: () => url,
@@ -54,6 +55,7 @@ async function harness(t) {
     async sendCommand(method, params) {
     if (!attached) throw new Error("DETACHED");
     input.push([method, params.type]);
+    onInput(params.type);
     if (failInput && params.type === "mousePressed") throw new Error("RESPONSE_LOST");
   } };
   return { home, lease, make, clock, get clicks() { return clicks; }, loads, input,
@@ -61,6 +63,7 @@ async function harness(t) {
     useCdp(options = {}) { page.cdp = cdp; attached = options.attached ?? true; failAttach = options.failAttach ?? false; },
     get attaches() { return attaches; }, get prepares() { return prepares; }, confirm(reply) { confirmReply = reply; }, prepare(reply) { prepareReply = reply; }, failInput() { failInput = true; },
     presses: () => input.filter(([, type]) => type === "mousePressed").length,
+    onInput(callback) { onInput = callback; },
     focus(reply) { focusReply = reply; }, onSleep(callback) { onSleep = callback; }, onLoad(callback) { onLoad = callback; },
     sample(next, at = conversation) { sample = next; url = at; },
     lose() { lost = true; }, block() { blocked = true; }, takeOver() { active = false; } };
@@ -482,3 +485,29 @@ test("a port that cannot attach gets no draft and an already attached port is re
   assert.equal(g.attaches, 0);
   assert.equal(g.presses(), 1);
 });
+
+for (const trigger of ["mouseMoved", "mousePressed"]) {
+  for (const changed of ["navigation", "takeover"]) {
+    test(`trusted click recheck stops after ${trigger} on ${changed} and never replays`, async t => {
+      const f = await harness(t);
+      f.useCdp();
+      f.sample({ phase: "running", markerObserved: true });
+      f.onInput(type => {
+        if (type !== trigger) return;
+        if (changed === "takeover") f.takeOver();
+        else f.sample({ phase: "running", markerObserved: true }, "https://chatgpt.com/c/00000000-0000-4000-8000-000000000002");
+      });
+      const host = f.make(f.lease);
+      const result = await host.submit(request);
+      const sent = trigger === "mouseMoved" ? ["mouseMoved"] : ["mouseMoved", "mousePressed"];
+      assert.deepEqual(f.input.map(([, type]) => type), sent);
+      assert.equal(result.delivery, "send_uncertain");
+      await f.lease.release();
+      const lease = await acquireHostLease(f.home);
+      const restarted = f.make(lease);
+      assert.equal((await restarted.submit(request)).delivery, "send_uncertain");
+      assert.deepEqual(f.input.map(([, type]) => type), sent);
+      await lease.release();
+    });
+  }
+}

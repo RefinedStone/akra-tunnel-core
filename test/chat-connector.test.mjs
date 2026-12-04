@@ -14,7 +14,7 @@ const request = { requestId: "job", session: { mode: "new" }, instruction: "fixt
 // Runs the shipped page functions in the fixture the way PagePort serializes them.
 // `pick` is the menu's native response to a click: the app id of the chip it renders.
 // `edit` changes the fixture first. `onInsert` runs after each native text insertion.
-async function harness(t, { pick = button => button.dataset.appId, edit = () => {}, onInsert = () => {}, trusted = false } = {}) {
+async function harness(t, { pick = button => button.dataset.appId, edit = () => {}, onInsert = () => {}, trusted = false, onMouseEvent = () => {} } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "akra-core-connector-"));
   t.after(() => rm(home, { force: true, recursive: true }));
   const lease = await acquireHostLease(home);
@@ -72,6 +72,7 @@ async function harness(t, { pick = button => button.dataset.appId, edit = () => 
         assert.equal(attached, true);
         assert.equal(method, "Input.dispatchMouseEvent");
         state.mouse.push(params.type);
+        onMouseEvent(params.type, composer);
         if (params.type === "mouseReleased") send.click();
       },
     };
@@ -284,3 +285,17 @@ for (const change of [
     assert.equal(f.state.sends, 0);
   });
 }
+
+test("trusted click recheck preserves a composer edit after the initial confirmation without pressing send", async t => {
+  const f = await harness(t, { trusted: true, onMouseEvent(type, composer) {
+    if (type === "mouseMoved") composer.append(" user edit");
+  } });
+  const result = await f.service.submit({ ...request, connector });
+  assert.deepEqual(f.state.mouse, ["mouseMoved"]);
+  assert.equal(result.delivery, "send_uncertain");
+  assert.equal(f.state.sends, 0);
+  assert.ok(f.composer.textContent.endsWith(" user edit"));
+  await f.service.submit({ ...request, connector });
+  assert.deepEqual(f.state.mouse, ["mouseMoved"]);
+  assert.equal(f.state.sends, 0);
+});
