@@ -56,7 +56,8 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   let gate = reason ? { phase: "blocked", reason } : limited ? { phase: "limited", reason: "rate_limited" } : null;
   const hasMarker = node => String(node.innerText ?? node.textContent).split(/\r?\n/).some(line => line.trim() === marker)
     || normalize(node.textContent).startsWith(marker + " ");
-  const matched = turns.findLast(hasMarker);
+  const matches = marker ? turns.filter(hasMarker) : [];
+  const matched = matches.at(-1);
   const last = turns.at(-1);
   const belongs = node => !!matched && after(matched, node) && (matched === last || !after(turns[turns.indexOf(matched) + 1], node));
   const responses = [...document.querySelectorAll(assistant)].filter(node => visible(node) && belongs(node) && !node.parentElement?.closest(assistant));
@@ -139,7 +140,7 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
     issue = gate.reason;
   }
   if (action === "observe") return {
-    phase, ...(issue ? { reason: issue } : {}), markerObserved: !!matched, assistantProgress: !!result || phase === "running",
+    phase, ...(issue ? { reason: issue } : {}), markerObserved: !!matched, markerCount: matches.length, assistantProgress: !!result || phase === "running",
     ...(phase === "complete" ? { result } : {}), ...(issue === "chat_work_handoff" && stay ? { stay, handoffId } : {}),
     ...(prompt && phase === "blocked" && issue === "approval" ? { approval: prompt } : {}),
     ...(matched && /^\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(location.pathname) ? { chatUrl: location.origin + location.pathname } : {}),

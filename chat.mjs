@@ -167,7 +167,8 @@ export class ChatSessionService {
       if (this.status().cooldownMs) return publicObservation({ requestId, delivery: "not_sent", phase: "limited", reason: "cooldown",
         evidence: "none", recovery: "none", resumes: 0, chatUrl });
       const record = { requestId, fingerprint, mode, marker: "[akra-chat:" + randomUUID() + "]", delivery: "not_sent",
-        phase: "unknown", evidence: "none", recovery: "none", resumes: 0, maxResumes, chatUrl };
+        phase: "unknown", evidence: "none", recovery: "none", resumes: 0, maxResumes, chatUrl,
+        sendAttempts: 0, markerCount: 0, approvalHistory: [], observationCount: 0 };
       // Reserve the ID before any page operation. A later submit never injects
       // a second draft, even if this process died before dispatch.
       await save(record);
@@ -239,6 +240,9 @@ export class ChatSessionService {
               this.#noteLimit(confirmed);
             } else {
               this.#assertActive(page);
+              // Journal the single authorized dispatch before any CDP mouse event.
+              record.sendAttempts = 1;
+              await save(record);
               await this.#clickOnce(page, args, confirmed.point);
               record.delivery = await this.#accepted(page, record.marker) ? "host_acknowledged" : "send_uncertain";
             }
@@ -252,6 +256,8 @@ export class ChatSessionService {
           record.delivery = "sending";
           await save(record);
           this.#assertActive(page);
+          record.sendAttempts = 1;
+          await save(record);
           const sent = await page.evaluate(chatDom, { action: "send", marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue", chip: connector });
           record.delivery = sent.clicked === true ? "host_acknowledged" : sent.clicked === false ? "not_sent" : "send_uncertain";
           if (sent.clicked !== true && sent.phase) {
@@ -517,6 +523,8 @@ export class ChatSessionService {
     const second = await this.#sample(page, record, false).catch(() => ({ phase: "load_failed" }));
     // The first look already proved delivery and its URL; keep them for recovery, never its result.
     const next = { ...second, markerObserved: first.markerObserved || second.markerObserved,
+      ...(Number.isSafeInteger(first.markerCount) && Number.isSafeInteger(second.markerCount)
+        ? { markerCount: Math.max(first.markerCount, second.markerCount) } : {}),
       assistantProgress: first.assistantProgress || second.assistantProgress, chatUrl: second.chatUrl ?? first.chatUrl };
     if (next.phase !== "complete" || next.result === first.result) return next;
     const { result: _changed, ...changed } = next;
@@ -530,6 +538,13 @@ export class ChatSessionService {
       this.#noteLimit(observation);
       record.evidence = observation.markerObserved || ["blocked", "limited"].includes(observation.phase) ? "dom" : "none";
       if (observation.markerObserved) {
+        // Only a fresh DOM sample from this lease can prove post-restart observation.
+        // Old records stay without send-attempt evidence rather than fabricating it.
+        if (Number.isSafeInteger(observation.markerCount) && observation.markerCount > 0) {
+          record.markerCount = Math.max(record.markerCount ?? 0, observation.markerCount);
+          record.observationCount = (record.observationCount ?? 0) + 1;
+          record.observedGeneration = this.#state.generation;
+        }
         record.delivery = observation.assistantProgress || record.delivery === "progress_observed" ? "progress_observed" : "message_observed";
         if (record.mode !== "temporary" && conversationUrl(observation.chatUrl)) record.chatUrl = observation.chatUrl;
       }
