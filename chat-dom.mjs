@@ -1,5 +1,5 @@
 // Runs in the renderer. Keep it self-contained for PagePort serialization.
-export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip }) {
+export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, cardId, choice }) {
   if (location.origin !== "https://chatgpt.com") return { phase: "blocked" };
   if (expectedUrl && location.href !== expectedUrl) return { phase: "unknown" };
   const normalize = text => String(text ?? "").replace(/\s+/g, " ").trim();
@@ -52,10 +52,8 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
   const box = handoff && visible(handoff) ? handoff.getBoundingClientRect() : null;
   const stayAt = box ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : null;
   const stay = stayAt && handoff.contains(document.elementFromPoint?.(stayAt.x, stayAt.y) ?? null) ? stayAt : undefined;
-  const reason = login ? "login" : challenge ? "cloudflare" : expired ? "session_expired" : approval ? "approval" : handoff ? "chat_work_handoff" : undefined;
-  const gate = reason ? { phase: "blocked", reason } : limited ? { phase: "limited", reason: "rate_limited" } : null;
-  // Observation still reports the marker and URL below; every other action stops here.
-  if (gate && action !== "observe") return { ...gate, ready: false, clicked: false };
+  const reason = login ? "login" : challenge ? "cloudflare" : expired ? "session_expired" : handoff ? "chat_work_handoff" : approval ? "approval" : undefined;
+  let gate = reason ? { phase: "blocked", reason } : limited ? { phase: "limited", reason: "rate_limited" } : null;
   const hasMarker = node => String(node.innerText ?? node.textContent).split(/\r?\n/).some(line => line.trim() === marker)
     || normalize(node.textContent).startsWith(marker + " ");
   const matched = turns.findLast(hasMarker);
@@ -84,6 +82,45 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
   const composer = [...document.querySelectorAll('#prompt-textarea,[data-lexical-editor][contenteditable="true"],div.ProseMirror[contenteditable="true"]')].find(visible);
   const region = composer?.closest('form,[data-testid="composer"],[data-composer-body],[class*="ComposerLayoutBody-"]') ?? composer?.parentElement;
   const loadFailed = !composer && [...document.querySelectorAll('main p,main div,[role="alert"]')].some(node => visible(node) && /^(unable to load (this ChatGPT )?conversation|이 ChatGPT 대화를 불러올 수 없습니다)[.!]?$/i.test(normalize(node.textContent)));
+  // Tool approval card of the current turn (codex-chatgpt-web, MIT): the question sits in a
+  // visible role="alert" outside answers and user messages. Korean wording is unverified.
+  const question = /^(?:Allow ChatGPT to use (.+)\?|ChatGPT[가이]? ?(.+?)[을를]? 사용하도록 허용(?:하시겠습니까|할까요)\?)$/;
+  const shown = node => {
+    for (let at = node; at; at = at.parentElement) if (at.matches('[hidden],[inert],[aria-hidden="true"]')) return false;
+    return visible(node) && node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false;
+  };
+  const cards = !matched ? [] : [...document.querySelectorAll('[role="alert"]')]
+    .filter(node => belongs(node) && shown(node) && !node.closest(`.markdown,${user},[contenteditable="true"]`))
+    .map(alert => ({ alert, asks: [alert, ...alert.querySelectorAll("*")].filter(node => question.test(normalize(node.textContent))) }))
+    .filter(card => card.asks.length);
+  let prompt, allows = [], denies = [];
+  if (cards.length === 1) {
+    const { alert, asks } = cards[0];
+    const ask = asks.at(-1), [, en, ko] = normalize(ask.textContent).match(question);
+    const rest = alert.cloneNode(true);
+    rest.querySelectorAll("button,[role=button]").forEach(node => node.remove());
+    const details = normalize(rest.textContent.replace(ask.textContent, " "));
+    const tool = details.match(/^ChatGPT will call .+?['’]s (.+?) tool\b/)?.[1];
+    // Renderers can reuse an alert element for a different request. Consent is
+    // bound to the displayed request as well as the element, never its old text.
+    const content = JSON.stringify([en ?? ko, tool ?? null, details || null]);
+    if (!alert.getAttribute("data-akra-approval") || alert.getAttribute("data-akra-approval-content") !== content) {
+      alert.setAttribute("data-akra-approval", crypto.randomUUID());
+      alert.setAttribute("data-akra-approval-content", content);
+    }
+    prompt = { id: alert.getAttribute("data-akra-approval"), app: en ?? ko, ...(tool ? { tool } : {}), ...(details ? { details } : {}) };
+    // The card's buttons are the nearest ones around the question, never beyond its turn.
+    const buttons = scope => [...scope.querySelectorAll('button,[role="button"]')].filter(node => visible(node) && enabled(node));
+    const deny = node => /^(deny|거부)$/i.test(label(node));
+    let scope = alert;
+    while (scope.parentElement && !scope.matches('[data-turn-key],[data-testid^="conversation-turn-"],main,body') && !buttons(scope).some(deny)) scope = scope.parentElement;
+    // Anchored: "Always allow" never matches.
+    allows = buttons(scope).filter(node => /^(allow once|allow|한 번 허용|허용)$/i.test(label(node)));
+    denies = buttons(scope).filter(deny);
+  }
+  if (cards.length && !gate) gate = { phase: "blocked", reason: "approval" };
+  // Work handoff and other blockers cannot be bypassed by an approval action.
+  if (gate && action !== "observe" && !(action === "approve" && gate.reason === "approval")) return { ...gate, ready: false, clicked: false };
   let phase = loadFailed ? "load_failed" : disconnected ? "disconnected" : !matched ? "unknown" : stopped || (matched !== last && !completion) ? "stopped"
     : matched === last && stops.length ? "running" : failed ? "failed" : completion && result ? "complete" : "unknown";
   let issue = phase === "failed" ? "response_error" : undefined;
@@ -104,8 +141,20 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip })
   if (action === "observe") return {
     phase, ...(issue ? { reason: issue } : {}), markerObserved: !!matched, assistantProgress: !!result || phase === "running",
     ...(phase === "complete" ? { result } : {}), ...(issue === "chat_work_handoff" && stay ? { stay, handoffId } : {}),
+    ...(prompt && phase === "blocked" && issue === "approval" ? { approval: prompt } : {}),
     ...(matched && /^\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(location.pathname) ? { chatUrl: location.origin + location.pathname } : {}),
   };
+  if (action === "approve") {
+    if (prompt?.id !== cardId) return { state: "changed" };
+    if (stops.length) return { state: "busy" };
+    if (allows.length !== 1 || denies.length !== 1) return { state: "ambiguous" };
+    const target = choice === "deny" ? denies[0] : allows[0];
+    target.scrollIntoView?.({ block: "center" });
+    const box = target.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
+    // The point must hit the button itself, not an overlay.
+    if (!target.contains(document.elementFromPoint?.(x, y) ?? null)) return { state: "ambiguous" };
+    return { state: "ready", x, y };
+  }
   if (action === "stop") {
     if (matched && matched === last && phase === "running" && stops.length === 1) { stops[0].click(); return { clicked: true }; }
     return { clicked: false, phase };
