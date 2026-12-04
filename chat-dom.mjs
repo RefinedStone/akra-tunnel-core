@@ -178,7 +178,7 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   // and only the one the caller selected, checked in this same evaluation.
   const mention = '[app-mention-path],[data-prompt-link-href^="app://"]';
   const mentions = [...(region?.querySelectorAll(mention) ?? [])].filter(node => !node.parentElement?.closest(mention));
-  const usesChip = ["send", "prepare", "confirm"].includes(action) && chip;
+  const usesChip = ["send", "prepare", "confirm", "clear"].includes(action) && chip;
   const selectedChip = () => {
     const mentions = [...(region?.querySelectorAll(mention) ?? [])].filter(node => !node.parentElement?.closest(mention));
     const node = mentions.length === 1 && composer?.contains(mentions[0]) ? mentions[0] : null;

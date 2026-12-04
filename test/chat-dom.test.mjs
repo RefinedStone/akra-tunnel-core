@@ -266,6 +266,10 @@ test("prepare keeps the confirmed connector chip and puts the draft on its own l
   const kept = prepare(draft, { body, chip });
   assert.deepEqual([kept.result, kept.chips, kept.commands, kept.clicks], [{ point: { x: 25, y: 35 } }, 1, ["insertText"], 0]);
   assert.equal(kept.left, "Akra Tunnel" + marker + "# fixture");
+  // A send button that never comes: clear removes this job's text and keeps the verified chip.
+  const late = prepare(draft, { body: body.replace('<button data-testid="send-button">s</button>', ""), chip, clear: true });
+  assert.deepEqual([late.result.inserted, late.cleared, late.chips, late.clicks], [true, { cleared: true }, 1, 0]);
+  assert.equal(late.left, "Akra Tunnel");
   const other = prepare(draft, { body, chip: { ...chip, appId: "asdk_app_other" } });
   assert.deepEqual([other.result.reason, other.commands, other.clicks], ["connector_unconfirmed", [], 0]);
   assert.equal(prepare(draft, { body }).result.point, undefined);
