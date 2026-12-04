@@ -1,0 +1,47 @@
+<!doctype html>
+<!-- Behavioral fixture of the dropdown picker (model-switcher rows with test ids, a reasoning effort slider with
+     locked ticks, a menu that closes on a pick). Synthetic, shaped after the oracle selectors; not a captured page. -->
+<body>
+<form>
+  <div id="prompt-textarea" contenteditable="true"></div>
+  <button type="button" id="switcher" data-testid="model-switcher-dropdown-button" aria-haspopup="menu" aria-expanded="false">ChatGPT</button>
+  <button type="button" data-testid="send-button">s</button>
+</form>
+<div id="menu" role="menu" aria-labelledby="switcher" hidden>
+  <div role="menuitemradio" data-testid="model-switcher-gpt-6-instant" aria-checked="true">Instant</div>
+  <div role="menuitemradio" data-testid="model-switcher-gpt-6-thinking" aria-checked="false">Thinking</div>
+  <div role="menuitemradio" data-testid="model-switcher-gpt-6-pro" aria-checked="false">Pro</div>
+  <div role="menuitemradio" data-testid="model-switcher-gpt-6-locked" aria-checked="false" aria-disabled="true">Locked</div>
+  <div role="menuitem" id="effort" aria-describedby="effort-status" tabindex="-1"><div data-model-reasoning-effort-slider></div></div>
+  <span id="effort-status"></span>
+</div>
+<script>
+  window.fixture = { ignoreRows: false, step: 1, stuck: false };
+  const control = document.querySelector("#switcher"), menu = document.querySelector("#menu");
+  const rows = [...menu.querySelectorAll("[role=menuitemradio]")];
+  const names = ["Light", "Standard", "Extended", "Heavy"], locked = [false, false, false, true];
+  let value = 1;
+  function render() {
+    document.querySelector("#effort-status").textContent = names[value] + ", " + (value + 1) + " of 4";
+    document.querySelector("[data-model-reasoning-effort-slider]").innerHTML = names.map((_, i) =>
+      '<span data-selected="' + (i <= value) + '" data-locked="' + locked[i] + '"></span>').join("")
+      + '<span role="slider" aria-valuemin="0" aria-valuemax="3" aria-valuenow="' + value + '"></span>';
+  }
+  const close = () => { menu.hidden = true; control.setAttribute("aria-expanded", "false"); };
+  control.addEventListener("click", () => { menu.hidden = false; control.setAttribute("aria-expanded", "true"); render(); });
+  for (const row of rows) row.addEventListener("click", () => {
+    if (window.fixture.ignoreRows || row.getAttribute("aria-disabled") === "true") return;
+    for (const other of rows) other.setAttribute("aria-checked", String(other === row));
+    close();
+  });
+  document.addEventListener("keydown", event => {
+    if (menu.hidden) return;
+    if (event.key === "Escape" && !window.fixture.stuck) close();
+    if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && document.activeElement?.id === "effort") {
+      value = Math.max(0, Math.min(3, value + (event.key === "ArrowRight" ? 1 : -1) * window.fixture.step));
+      render();
+    }
+  });
+  render();
+</script>
+</body>

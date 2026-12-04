@@ -30,9 +30,13 @@ The binary verification, managed runtime, secret separation, readiness checks, a
 
 The `chat` completion and notice detection in `chat-dom.mjs` ports ideas from this project: completion by a copy action after the answer and no Stop control, the language-neutral Stop glyph, the stable-answer settle time, and the rate-limit, expired-session and message-too-long notice wording. Inspected commit for this port: `7e18e5217b468393b84dbd648fb26def90f468f1`.
 
+The `chat` model and effort picker in `chat-picker.mjs` and `chat.mjs` ports ideas from `src/chatgpt-ui/model-picker.ts` and its picker fixtures at the same commit: the structural picker controls (neutral tone, model-switcher test id, reasoning navigation target), the menu owned through `aria-controls`, the power view with its model-list toggle, the slider range read from `aria-valuemin`, `aria-valuemax` and `aria-valuenow` with one tick per level, the leading level name of the slider announcement, and arrow-key steps that are read back before anything is sent. No code is copied verbatim. The test fixtures are new synthetic pages.
+
 ## steipete/oracle
 
 The `chat` Chat/Work mode detection and the Cloudflare challenge and page warning wording in `chat-dom.mjs` port ideas from oracle's `ensureChatMode`, Cloudflare verdict and `uiWarnings`. No code is copied verbatim; Akra detects the mode only and does not click.
+
+The `chat` model and effort picker in `chat-picker.mjs` and `chat.mjs` ports ideas from oracle's `src/browser/actions/modelSelection.ts` and `src/browser/actions/thinkingTime.ts`: `model-switcher-*` test ids as row identities, the `data-model-picker-power-slider` and `data-model-reasoning-effort-slider` containers, locked slider ticks, and the rule that a choice that cannot be confirmed after the pick is never sent. No code is copied verbatim.
 
 - Source: https://github.com/steipete/oracle
 - Inspected commit: `370a0a93da640ad08fc1b9f63dc3d74e1979915b`

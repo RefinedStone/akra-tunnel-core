@@ -33,6 +33,20 @@ export interface ChatRequest {
   maxResumes: number;
   /** Selects this app through the native mention picker before sending. Omit to send without an app. */
   connector?: ChatConnector;
+  /**
+   * Picks this row of the page's model picker before typing: an `id` from `models()`. Omit to keep the page's model.
+   * Needs `PagePort.cdp`. Pro is refused on a turn with a connector.
+   */
+  model?: string;
+  /** Moves the effort slider to this position from `models()` before typing. Omit to keep the page's effort. Needs `PagePort.cdp`. */
+  effort?: number;
+}
+
+export interface ChatModelChoices {
+  /** `id` is the row's `model-switcher-*` test id, or `position:<n>` counted from 1. The label is for display only. */
+  models: { id: string; label: string; selected: boolean }[];
+  /** Effort slider positions. Only the selected one has the page's label. */
+  efforts: { value: number; available: boolean; selected: boolean; label?: string }[];
 }
 
 export interface ChatConnector {
@@ -47,7 +61,9 @@ export type ChatReason =
   | "rate_limited" | "cooldown"
   | "message_too_long" | "response_error" | "warning"
   /** With `not_sent`: the connector was not in the open mention menu, or its chip was not confirmed. */
-  | "connector_not_found" | "connector_unconfirmed";
+  | "connector_not_found" | "connector_unconfirmed"
+  /** With `not_sent`: the model or effort cannot be picked (no picker, no `cdp`, unknown or locked, or Pro with a connector), or the pick was not confirmed. */
+  | "model_unavailable" | "model_unconfirmed";
 export type ChatDelivery = "not_sent" | "sending" | "host_acknowledged" | "message_observed" | "progress_observed" | "send_uncertain";
 
 export interface ChatObservation {
@@ -76,5 +92,7 @@ export class ChatSessionService {
   submit(request: ChatRequest): Promise<ChatObservation>;
   observe(requestId: string): Promise<ChatObservation | null>;
   readResult(requestId: string): Promise<string | null>;
+  /** Opens the model picker on the `pageFor(requestId)` page with `cdp`, reads it and closes it. Null when there is no readable picker. */
+  models(requestId: string): Promise<ChatModelChoices | null>;
   stop(requestId: string): Promise<ChatObservation | null>;
 }

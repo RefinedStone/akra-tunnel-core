@@ -31,6 +31,7 @@
     "chat.d.ts",
     "chat.mjs",
     "chat-dom.mjs",
+    "chat-picker.mjs",
     "host-lease.mjs",
     "tunnel.d.ts",
     "tunnel.mjs",
