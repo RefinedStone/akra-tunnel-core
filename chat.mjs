@@ -271,9 +271,10 @@ export class ChatSessionService {
   }
 
   async #openPicker(page, expectedUrl) {
-    const state = await this.#read(page, expectedUrl);
-    if (state.error || state.open) return state.error ? null : state;
-    if (!state.control) return null;
+    // A fresh or hydrating page mounts the picker late; wait for it within the readiness time.
+    const state = await this.#until(page, expectedUrl, next => next.open === true || !!next.control);
+    if (!state) return null;
+    if (state.open) return state;
     await this.#click(page, state.control);
     return this.#until(page, expectedUrl, next => next.open === true);
   }

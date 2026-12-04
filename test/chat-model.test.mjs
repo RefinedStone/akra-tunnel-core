@@ -15,7 +15,7 @@ const connector = { name: "Akra Tunnel", appId: "asdk_app_tunnel" };
 
 // Runs the shipped page functions in a behavioral picker fixture. No real page, account or model turn is used.
 // CDP input lands where its point hits: each element has its own 10px column.
-async function harness(t, variant, { cdp = true } = {}) {
+async function harness(t, variant, { cdp = true, options = {} } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "akra-core-model-"));
   t.after(() => rm(home, { force: true, recursive: true }));
   const lease = await acquireHostLease(home);
@@ -47,7 +47,7 @@ async function harness(t, variant, { cdp = true } = {}) {
         (document.activeElement ?? document.body).dispatchEvent(new window.KeyboardEvent("keydown", { key: params.key, bubbles: true }));
       }
     } };
-  const host = new ChatSessionService({ home, lease, pageFor: () => page, readinessMs: 0 });
+  const host = new ChatSessionService({ home, lease, pageFor: () => page, readinessMs: 0, ...options });
   const picked = () => [...document.querySelectorAll('[role="menuitemradio"]')].findIndex(row => row.getAttribute("aria-checked") === "true") + 1;
   const level = () => Number(document.querySelector('[role="slider"]').getAttribute("aria-valuenow"));
   const open = () => !document.querySelector('[role="menu"]').hidden;
@@ -151,4 +151,20 @@ test("models() reads rows and effort positions in both variants and leaves the p
   assert.deepEqual(read.efforts.map(level => level.available), [true, true, true, false]);
   assert.deepEqual([g.picked(), g.open()], [1, false]);
   assert.equal(await (await harness(t, "power", { cdp: false })).host.models("list"), null);
+});
+
+test("models() waits within readinessMs for a picker that mounts late, and gives null when it never does", async t => {
+  let mount = () => {};
+  const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; mount(); } };
+  const f = await harness(t, "power", { options: { clock, readinessMs: 1_000 } });
+  const control = f.window.document.querySelector("[aria-controls=picker]");
+  control.remove();
+  mount = () => { if (clock.at >= 400) f.window.document.querySelector("form").append(control); };
+  const read = await f.host.models("list");
+  assert.equal(read.models.length, 3);
+  assert.deepEqual([clock.at, f.open()], [400, false]);
+  mount = () => {};
+  control.remove();
+  assert.equal(await f.host.models("list"), null);
+  assert.equal(clock.at, 1_400);
 });
