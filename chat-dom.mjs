@@ -77,6 +77,10 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   const answerText = node => node.nodeType !== Node.ELEMENT_NODE ? node.textContent : hidden.includes(node) ? ""
     : !hidden.some(item => node.contains(item)) ? node.innerText ?? node.textContent
     : [...node.childNodes].reduce(([text, edge], child) => {
+      // Hidden nodes contribute neither text nor a visual boundary (display:none is not a block).
+      if (hidden.includes(child)) return [text, edge];
+      // A rendered line break has no innerText of its own, but must survive a split.
+      if (child.nodeType === Node.ELEMENT_NODE && child.tagName === "BR") return [text + "\n", false];
       const part = answerText(child), isBlock = block(child);
       if (!part.trim()) return [isBlock || edge ? text : text + part, edge || isBlock];
       return [text + ((isBlock || edge) && text.trim() ? "\n" : "") + part, isBlock];
