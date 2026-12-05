@@ -56,6 +56,21 @@ test("the answer leaves out screen-reader-only headings, by class or by clipped 
   assert.equal(done.result, "Hello world.\nnext");
 });
 
+test("hidden inline and block elements do not introduce boundaries, while visible breaks survive", () => {
+  const cases = [
+    ['<p>A<span style="display:none">note</span>B</p>', "AB"],
+    ['<p>A <span style="display:none">note</span>B</p>', "A B"],
+    ['<p>A<span class="sr-only" style="display:block">note</span>B</p>', "AB"],
+    ['<p>A<span style="display:none">note</span><br>B</p>', "A\nB"],
+    ['<p>A<span style="display:none">note</span><br><br>B</p>', "A\n\nB"],
+    ['<pre><code>A<span style="display:none">note</span>B</code></pre>', "AB"],
+  ];
+  for (const [html, expected] of cases) {
+    const done = observe(`<main>${user}${answer(html)}${copy}</main>${composer}`);
+    assert.equal(done.result, expected, html);
+  }
+});
+
 test("only a visible copy action of this answer counts, and a turn error beats it", () => {
   const feedback = `<div data-turn-key="t"><div class="turn-action-controls"><button>Feedback</button></div></div>`;
   assert.equal(observe(`<main>${user}${answer("part")}${feedback}</main>${composer}`).phase, "unknown");
