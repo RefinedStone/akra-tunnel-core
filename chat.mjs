@@ -36,6 +36,7 @@ const handoffMs = 1_000;
 // The send point must hold across two reads this far apart, within this many reads.
 const SEND_SETTLE_MS = 150;
 const SEND_SETTLE_READS = 10;
+const samePoint = (a, b) => !!a && !!b && a.x === b.x && a.y === b.y;
 // Card text goes only to the caller that observes it; the job file keeps the card id.
 const withApproval = (observation, live) => live?.approval && observation.phase === "blocked" && observation.reason === "approval" ? { ...observation, approval: live.approval } : observation;
 const systemClock = { now: () => Date.now(), sleep: ms => delay(ms) };
@@ -236,10 +237,12 @@ export class ChatSessionService {
             }
             await this.#clock.sleep(SEND_SETTLE_MS);
             this.#assertActive(page);
-            prepared = await page.evaluate(chatDom, { ...args, action: "confirm" });
-            if (prepared.point?.x === held.x && prepared.point?.y === held.y) break;
-            if (reads === SEND_SETTLE_READS) prepared = { inserted: true };
+            prepared = await this.#dom(page, record, { ...args, action: "confirm" });
+            if (samePoint(prepared.point, held)) break;
+            // Only a point that kept moving becomes a dropped draft; any other observation stays as it was read.
+            if (reads === SEND_SETTLE_READS && prepared.point) prepared = { inserted: true };
           }
+          const settled = prepared.point;
           if (!prepared.point && prepared.inserted) {
             this.#assertActive(page);
             await this.#dom(page, record, { ...args, action: "clear" });
@@ -256,8 +259,13 @@ export class ChatSessionService {
             await save(record);
             this.#assertActive(page);
             const confirmed = await this.#dom(page, record, { ...args, action: "confirm" });
-            if (!confirmed.point) {
+            if (!samePoint(confirmed.point, settled)) {
               record.delivery = "not_sent";
+              // A send point that moved again after it held is never pressed; this job's unchanged draft goes too.
+              if (confirmed.point) {
+                this.#assertActive(page);
+                await this.#dom(page, record, { ...args, action: "clear" });
+              }
               if (confirmed.phase) record.phase = confirmed.phase;
               if (confirmed.reason) record.reason = confirmed.reason;
               this.#noteLimit(confirmed);
