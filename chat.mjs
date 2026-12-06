@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, realpath, rename, rm } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { attachmentDom, MAX_ATTACHMENT_BYTES, observeUploads, readAttachments } from "./chat-attachments.mjs";
 import { chatDom } from "./chat-dom.mjs";
 import { pickerDom } from "./chat-picker.mjs";
 import { leaseState, syncDirectory, writeSynced } from "./host-lease.mjs";
@@ -36,6 +37,12 @@ const handoffMs = 1_000;
 // The send point must hold across two reads this far apart, within this many reads.
 const SEND_SETTLE_MS = 150;
 const SEND_SETTLE_READS = 10;
+// Upload and processing of all attachments must finish within this time; previews are read this often.
+const ATTACH_MS = 120_000;
+const ATTACH_POLL_MS = 250;
+// Cleanup of an unsent job's previews: at most this long, and done after this many clear reads in a row.
+const DETACH_MS = 30_000;
+const DETACH_CLEAR_READS = 3;
 const samePoint = (a, b) => !!a && !!b && a.x === b.x && a.y === b.y;
 // Card text goes only to the caller that observes it; the job file keeps the card id.
 const withApproval = (observation, live) => live?.approval && observation.phase === "blocked" && observation.reason === "approval" ? { ...observation, approval: live.approval } : observation;
@@ -152,24 +159,30 @@ export class ChatSessionService {
     page?.assertActive?.();
   }
 
-  submit({ requestId, session, instruction, maxResumes, connector: input, model, effort }) {
+  submit({ requestId, session, instruction, maxResumes, connector: input, model, effort, attachments: files }) {
     // Snapshot once: validation, fingerprint, selection and send use the same values.
     const connector = input && typeof input === "object" ? { name: input.name, appId: input.appId } : input;
     const choice = model !== undefined || effort !== undefined ? { model, effort } : null;
+    const attachments = readAttachments(files);
     const mode = session?.mode;
     const chatUrl = mode === "continue" ? session.chatUrl : undefined;
     if (!["new", "temporary", "continue"].includes(mode) || (mode === "continue" && !conversationUrl(chatUrl)) ||
         typeof instruction !== "string" || !instruction.trim() || instruction.length > 250_000 ||
         !Number.isSafeInteger(maxResumes) || maxResumes < 0 || !validConnector(connector) ||
-        !validModel(model) || !validEffort(effort)) throw new Error("CHAT_REQUEST_INVALID");
+        !validModel(model) || !validEffort(effort) || !attachments) throw new Error("CHAT_REQUEST_INVALID");
     const startUrl = chatUrl ?? (origin + (mode === "temporary" ? "/?temporary-chat=true" : "/"));
-    // Without a choice the fingerprint stays as before, so stored requests keep matching.
+    // Without a choice or files the fingerprint stays as before, so stored requests keep matching.
     const fingerprint = digest(JSON.stringify([mode, chatUrl, instruction, maxResumes, ...(connector ? [connector.appId, connector.name] : []),
-      ...(choice ? ["model", model ?? null, effort ?? null] : [])]));
+      ...(choice ? ["model", model ?? null, effort ?? null] : []),
+      ...(attachments.length ? ["attachments", ...attachments.map(file => file.name)] : [])]));
     return this.#run(requestId, async (existing, save) => {
       if (existing) {
         if (existing.fingerprint !== fingerprint) throw new Error("CHAT_REQUEST_CONFLICT");
         return publicObservation(await this.#settleUncertain(existing, save));
+      }
+      for (const file of attachments) {
+        const info = await stat(file.path).catch(() => null);
+        if (!info?.isFile() || info.size === 0 || info.size > MAX_ATTACHMENT_BYTES) throw new Error("CHAT_REQUEST_INVALID");
       }
       // Not persisted: the same request ID may be submitted again after the cooldown.
       if (this.status().cooldownMs) return publicObservation({ requestId, delivery: "not_sent", phase: "limited", reason: "cooldown",
@@ -182,6 +195,8 @@ export class ChatSessionService {
       await save(record);
       const draft = record.marker + "\n\n" + instruction;
       let page;
+      // Set once this job's files reached the input. A job that ends unsent removes their previews.
+      let attached = false;
       try {
         page = await this.#pageFor(requestId);
         this.#assertActive(page);
@@ -210,13 +225,16 @@ export class ChatSessionService {
           // Nothing is typed before the choice is confirmed, so nothing can be sent.
         } else if (connector && (record.reason = await this.#selectConnector(page, connector, startUrl, record.marker))) {
           // The draft is never inserted, so nothing can be sent.
+        } else if (attachments.length && (record.reason = await this.#attach(page, attachments, startUrl, record.marker, () => { attached = true; }))) {
+          // The draft is never inserted, so nothing can be sent.
         } else if (page.cdp) {
           this.#assertActive(page);
           // Attaching cannot submit a message. Fail before inserting a draft or marking it sending.
           if (!page.cdp.isAttached()) await page.cdp.attach("1.3");
           if (!page.cdp.isAttached()) throw new Error("CHAT_CDP_UNAVAILABLE");
           this.#assertActive(page);
-          const args = { marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue", chip: connector };
+          const args = { marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue", chip: connector,
+            files: attachments.map(file => file.name) };
           let prepared = await this.#dom(page, record, { ...args, action: "prepare" });
           // The send button can appear a moment after the draft. Wait for it, then drop the draft if it never came.
           const sendBy = this.#clock.now() + this.#readyMs;
@@ -306,9 +324,63 @@ export class ChatSessionService {
           this.#noteLimit(record);
         } else record.phase = "load_failed";
       }
+      if (attached && record.delivery === "not_sent") await this.#detach(page, attachments, startUrl).catch(() => {});
       await save(record);
       return publicObservation(record);
     });
+  }
+
+  // Puts this job's files into the composer's image input and waits until ChatGPT reports each upload
+  // processed and shows a preview for each. Returns a reason when they are not confirmed; nothing is typed then.
+  async #attach(page, attachments, expectedUrl, marker, onAttached) {
+    const cdp = page.cdp;
+    if (!cdp || typeof cdp.off !== "function") return "attachment_unavailable";
+    this.#assertActive(page);
+    if (!cdp.isAttached()) await cdp.attach("1.3");
+    if (!cdp.isAttached()) return "attachment_unavailable";
+    await this.#assertChatInput(page, marker, expectedUrl);
+    const names = attachments.map(file => file.name);
+    const token = randomUUID();
+    const marked = await page.evaluate(attachmentDom, { action: "mark", expectedUrl, token });
+    if (!marked?.marked) return "attachment_unavailable";
+    const uploads = await observeUploads(cdp, names);
+    let processed = false;
+    uploads.ready.then(() => { processed = true; }, () => {});
+    try {
+      const { root } = await cdp.sendCommand("DOM.getDocument", { depth: 0 });
+      const { nodeId } = await cdp.sendCommand("DOM.querySelector", { nodeId: root.nodeId, selector: `input[data-akra-upload="${token}"]` });
+      if (!nodeId) return "attachment_unavailable";
+      this.#assertActive(page);
+      onAttached();
+      await cdp.sendCommand("DOM.setFileInputFiles", { nodeId, files: attachments.map(file => file.path) });
+      const deadline = this.#clock.now() + ATTACH_MS;
+      while (true) {
+        if (uploads.failure) return uploads.failure;
+        this.#assertActive(page);
+        const state = await page.evaluate(attachmentDom, { action: "state", expectedUrl, names });
+        if (processed && state?.matched === names.length && !state.progress) return undefined;
+        if (this.#clock.now() >= deadline) return "attachment_unconfirmed";
+        await this.#clock.sleep(ATTACH_POLL_MS);
+      }
+    } finally {
+      uploads.dispose();
+    }
+  }
+
+  // Removes this job's previews until none is left and no upload is in progress for several reads in a row.
+  // Another file of the batch can still be uploading, so a preview that appears later is removed too.
+  async #detach(page, attachments, expectedUrl) {
+    const names = attachments.map(file => file.name);
+    const deadline = this.#clock.now() + DETACH_MS;
+    let clear = 0;
+    while (this.#clock.now() < deadline) {
+      this.#assertActive(page);
+      const state = await page.evaluate(attachmentDom, { action: "state", expectedUrl, names });
+      if (state?.matched) await page.evaluate(attachmentDom, { action: "remove", expectedUrl, names });
+      clear = state?.matched || state?.progress ? 0 : clear + 1;
+      if (clear >= DETACH_CLEAR_READS) return;
+      await this.#clock.sleep(ATTACH_POLL_MS);
+    }
   }
 
   // The shared picker has its own DOM evaluator, so recheck chat gates at each boundary.

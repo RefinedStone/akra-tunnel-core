@@ -1,5 +1,5 @@
 // Runs in the renderer. Keep it self-contained for PagePort serialization.
-export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, cardId, choice }) {
+export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, cardId, choice, files = [] }) {
   if (location.origin !== "https://chatgpt.com") return { phase: "blocked" };
   if (expectedUrl && location.href !== expectedUrl) return { phase: "unknown" };
   const normalize = text => String(text ?? "").replace(/\s+/g, " ").trim();
@@ -243,8 +243,36 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   };
   if (usesChip && !selectedChip()) return { clicked: false, phase, reason: "connector_unconfirmed" };
   // ProseMirror draws an empty separator image after an inline chip (2026-12-07). It is not an attachment.
+  const attachments = scope => [...scope.querySelectorAll('img:not(.ProseMirror-separator),[data-testid*="attachment"],[data-testid*="file-thumbnail"]')]
+    .filter(node => !node.closest(mention));
+  // With files, only this job's previews may be present: each image or card is named by one of the files
+  // (its alt text or its tile's label) or holds only such named previews, each file has a preview, and no
+  // upload is in progress. A card without any name, such as another file's card, blocks the send.
+  const filesReady = () => {
+    const form = composer.closest("form") ?? region;
+    const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const patterns = files.map(name => {
+      const dot = name.lastIndexOf(".");
+      const stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : "";
+      return new RegExp("^" + escape(stem) + "(?:\\s*\\(\\d[\\d-]*\\))?" + escape(ext) + "$", "i");
+    });
+    const named = node => {
+      const name = normalize(node.getAttribute("alt")
+        || node.closest('[role="group"][aria-label],button[aria-label],[role="button"][aria-label]')?.getAttribute("aria-label"));
+      return patterns.findIndex(pattern => pattern.test(name));
+    };
+    const nodes = attachments(form).filter(node => !composer.contains(node));
+    const owners = nodes.filter(node => node.matches('img,[data-testid*="file-thumbnail"]')).map(named);
+    const cards = nodes.filter(node => !node.matches('img,[data-testid*="file-thumbnail"]') && named(node) < 0);
+    const cardOwned = card => {
+      const inner = [...card.querySelectorAll('img[alt],[data-testid*="file-thumbnail"],[role="group"][aria-label]')].map(named);
+      return inner.length > 0 && inner.every(index => index >= 0);
+    };
+    const progress = [...form.querySelectorAll('[data-testid="file-upload-progress"],[role="progressbar"]')].some(visible);
+    return !progress && owners.every(index => index >= 0) && cards.every(cardOwned) && new Set(owners).size === files.length;
+  };
   const notReady = !composer ? "composer" : !region ? "region" : stops.length ? "stop" : bootstrap && turns.length ? "turns" : matched ? "marker"
-    : [...region.querySelectorAll('img:not(.ProseMirror-separator),[data-testid*="attachment"],[data-testid*="file-thumbnail"]')].some(node => !node.closest(mention)) ? "attachment"
+    : (files.length ? !filesReady() : attachments(region).length) ? "attachment"
     : mentions.length !== (usesChip ? 1 : 0) || mentions.some(node => !composer.contains(node)) ? "mention" : null;
   if (notReady) return { ready: false, phase, ...(issue ? { reason: issue } : {}), diagnostic: diagnose(notReady) };
   function textOf() {

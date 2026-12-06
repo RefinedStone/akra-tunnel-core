@@ -3,6 +3,8 @@ export interface CdpPort {
   isAttached(): boolean;
   sendCommand(method: string, params?: Record<string, unknown>): Promise<unknown>;
   on(event: string, listener: (...args: any[]) => void): unknown;
+  /** Removes a listener added with `on`. Attachments need it. */
+  off?(event: string, listener: (...args: any[]) => void): unknown;
 }
 
 export interface PagePort {
@@ -40,6 +42,18 @@ export interface ChatRequest {
   model?: string;
   /** Moves the effort slider to this position from `models()` before typing. Omit to keep the page's effort. Needs `PagePort.cdp`. */
   effort?: number;
+  /**
+   * Images to upload before typing, at most 10, each a file of at most 20 MiB. The file name (letters, digits, `_`, `.`, `-`,
+   * ending in .png, .jpg, .jpeg, .webp or .gif) must be unique and must match `mimeType`. The page shows this name; it is part
+   * of the request fingerprint. Needs `PagePort.cdp` with `off`, and the DOM and Network domains.
+   */
+  attachments?: ChatAttachment[];
+}
+
+export interface ChatAttachment {
+  /** Absolute path of the file to upload. */
+  path: string;
+  mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
 }
 
 export interface ChatModelChoices {
@@ -64,7 +78,13 @@ export type ChatReason =
   /** With `not_sent`: the connector was not in the open mention menu, or its chip was not confirmed. */
   | "connector_not_found" | "connector_unconfirmed"
   /** With `not_sent`: the model or effort cannot be picked (no picker, no `cdp`, unknown or locked, or Pro with a connector), or the pick was not confirmed. */
-  | "model_unavailable" | "model_unconfirmed";
+  | "model_unavailable" | "model_unconfirmed"
+  /**
+   * With `not_sent`: the composer has no image input or `cdp` cannot upload (`attachment_unavailable`), ChatGPT refused an
+   * upload or its processing (`attachment_failed`), hit its upload limit (`upload_limited`), or no processed upload and
+   * preview was seen for every file in time (`attachment_unconfirmed`). This job's previews are removed again.
+   */
+  | "attachment_unavailable" | "attachment_failed" | "upload_limited" | "attachment_unconfirmed";
 export type ChatDelivery = "not_sent" | "sending" | "host_acknowledged" | "message_observed" | "progress_observed" | "send_uncertain";
 
 export interface ChatObservation {
