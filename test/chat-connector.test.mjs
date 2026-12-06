@@ -96,6 +96,46 @@ test("connector is picked through the shared mention menu, confirmed and sent on
   assert.match(f.composer.textContent, /^Akra Tunnel \n\[akra-chat:[a-f0-9-]+\]\n\nfixture$/);
 });
 
+// Shape seen on 2026-12-07: no listbox or menu role, name and description joined without a space,
+// and an empty ProseMirror separator image after the chip.
+function roleLessMenu(document, appId = connector.appId) {
+  document.querySelector('[role="listbox"]').remove();
+  const row = document.createElement("button");
+  row.type = "button";
+  row.setAttribute("data-list-navigation-item", "true");
+  row.setAttribute("data-plugin-impression-id", appId);
+  row.innerHTML = '<div><span><span><span class="name">Akra Tunnel</span><span>akra-tunnel for windows</span></span></span></div>';
+  row.addEventListener("click", () => {
+    const composer = document.querySelector("#prompt-textarea");
+    const chip = document.createElement("span");
+    chip.setAttribute("app-mention-path", "app://" + appId);
+    chip.setAttribute("app-mention-name", "Akra Tunnel");
+    chip.append("Akra Tunnel");
+    const separator = document.createElement("img");
+    separator.className = "ProseMirror-separator";
+    composer.replaceChildren(chip, separator);
+  });
+  document.body.append(row);
+}
+
+test("a role-less mention row is picked by exact app ID and name, and the chip separator is not an attachment", async t => {
+  const f = await harness(t, { edit: document => roleLessMenu(document) });
+  const result = await f.service.submit({ ...request, connector });
+  assert.equal(result.delivery, "host_acknowledged");
+  assert.equal(result.reason, undefined);
+  assert.equal(f.state.sends, 1);
+});
+
+test("a role-less mention row with another app ID is never clicked, and the typed query is removed", async t => {
+  const f = await harness(t, { edit: document => roleLessMenu(document, "asdk_app_other") });
+  const result = await f.service.submit({ ...request, connector });
+  assert.equal(result.delivery, "not_sent");
+  assert.equal(result.reason, "connector_not_found");
+  assert.equal(f.state.picks, 0);
+  assert.equal(f.state.sends, 0);
+  assert.equal(f.composer.textContent, "");
+});
+
 test("an app name missing from the menu is not_sent and never clicks send", async t => {
   const f = await harness(t);
   const result = await f.service.submit({ ...request, connector: { name: "Missing App", appId: "asdk_app_missing" } });
@@ -104,6 +144,8 @@ test("an app name missing from the menu is not_sent and never clicks send", asyn
   assert.equal(f.state.picks, 0);
   assert.equal(f.state.sends, 0);
   assert.ok(!f.composer.textContent.includes("[akra-chat:"));
+  // The typed "@Missing App" query is removed, so a later job does not stop on it as a user draft.
+  assert.equal(f.composer.textContent, "");
 });
 
 test("a chip for another app fails confirmation, is not_sent and never clicks send", async t => {
