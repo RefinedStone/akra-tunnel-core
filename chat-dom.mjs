@@ -57,6 +57,10 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   const hasMarker = node => String(node.innerText ?? node.textContent).split(/\r?\n/).some(line => line.trim() === marker)
     || normalize(node.textContent).startsWith(marker + " ");
   const matches = marker ? turns.filter(hasMarker) : [];
+  // Multiple user turns with this request marker make the result and click target ambiguous.
+  if (matches.length > 1) return action === "observe"
+    ? { phase: "failed", reason: "duplicate_marker", markerObserved: true, markerCount: matches.length, assistantProgress: false }
+    : { phase: "failed", reason: "duplicate_marker", ready: false, clicked: false, state: "ambiguous" };
   const matched = matches.at(-1);
   const last = turns.at(-1);
   const belongs = node => !!matched && after(matched, node) && (matched === last || !after(turns[turns.indexOf(matched) + 1], node));

@@ -14,11 +14,13 @@ const request = { requestId: "job", session: { mode: "new" }, instruction: "fixt
 // Runs the shipped page functions in the fixture the way PagePort serializes them.
 // `pick` is the menu's native response to a click: the app id of the chip it renders.
 // `edit` changes the fixture first. `onInsert` runs after each native text insertion.
-async function harness(t, { pick = button => button.dataset.appId, edit = () => {}, onInsert = () => {}, trusted = false, onMouseEvent = () => {} } = {}) {
+async function harness(t, { pick = button => button.dataset.appId, edit = () => {}, onInsert = () => {}, trusted = false, onMouseEvent = () => {}, mode = "new" } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "akra-core-connector-"));
-  t.after(() => rm(home, { force: true, recursive: true }));
   const lease = await acquireHostLease(home);
-  const { window } = new JSDOM(fixture, { url: "https://chatgpt.com/", runScripts: "outside-only" });
+  t.after(async () => { try { await lease.release(); } finally { await rm(home, { force: true, recursive: true }); } });
+  const startUrl = mode === "temporary" ? "https://chatgpt.com/?temporary-chat=true" : "https://chatgpt.com/";
+  const dom = new JSDOM(fixture, { url: startUrl, runScripts: "outside-only" });
+  const { window } = dom;
   window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 10, height: 10, left: 20, top: 30 });
   t.after(() => window.close());
   const { document } = window;
@@ -58,7 +60,7 @@ async function harness(t, { pick = button => button.dataset.appId, edit = () => 
   });
   const page = {
     url: () => window.location.href,
-    load: async url => assert.equal(url, "https://chatgpt.com/"),
+    load: async url => assert.equal(url, startUrl),
     focus: () => {},
     insertText: text => { state.inserted.push(text); composer.append(text); onInsert(text, composer); },
     evaluate: async (fn, args) => window.eval(`(${fn})(${JSON.stringify(args)})`),
@@ -77,7 +79,7 @@ async function harness(t, { pick = button => button.dataset.appId, edit = () => 
       },
     };
   }
-  const service = new ChatSessionService({ home, lease, pageFor: () => page, readinessMs: 0 });
+  const service = new ChatSessionService({ home, lease, pageFor: () => page, readinessMs: 0, ...(mode === "temporary" ? { settleMs: 0 } : {}) });
   return { service, state, composer, page };
 }
 
@@ -298,4 +300,22 @@ test("trusted click recheck preserves a composer edit after the initial confirma
   await f.service.submit({ ...request, connector });
   assert.deepEqual(f.state.mouse, ["mouseMoved"]);
   assert.equal(f.state.sends, 0);
+});
+
+test("temporary chat with a native connector chip completes through one trusted send and marker-bound result", async t => {
+  const f = await harness(t, { mode: "temporary", trusted: true });
+  const job = { ...request, session: { mode: "temporary" }, connector };
+  assert.equal((await f.service.submit(job)).delivery, "host_acknowledged");
+  const doc = f.composer.ownerDocument;
+  const user = doc.querySelector('[data-message-author-role="user"]');
+  assert.equal(user.querySelector("[app-mention-path]").getAttribute("app-mention-path"), "app://asdk_app_tunnel");
+  const marker = user.textContent.match(/\[akra-chat:[a-f0-9-]+\]/)[0];
+  assert.equal((await f.service.observe(job.requestId)).delivery, "message_observed");
+  doc.querySelector("main").insertAdjacentHTML("beforeend", '<div data-message-author-role="assistant"><div class="markdown">fixture temporary answer</div></div><button data-testid="copy-turn-action-button">Copy</button>');
+  assert.equal((await f.service.observe(job.requestId)).phase, "complete");
+  assert.deepEqual(await f.service.readResultEvidence(job.requestId), { text: "fixture temporary answer", marker });
+  assert.equal((await f.service.submit(job)).phase, "complete");
+  assert.equal(f.state.picks, 1);
+  assert.equal(f.state.sends, 1);
+  assert.equal(await f.page.url(), "https://chatgpt.com/?temporary-chat=true");
 });

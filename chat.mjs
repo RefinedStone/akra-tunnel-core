@@ -25,8 +25,9 @@ const keyCodes = { ArrowLeft: 37, ArrowRight: 39, Escape: 27 };
 // Selection errors from the shared legacy picker. Other errors keep the existing failure handling.
 const connectorReasons = { PLUGIN_SELECTION_UNAVAILABLE: "connector_not_found", PLUGIN_CONTEXT_MISSING: "connector_unconfirmed",
   DRAFT_CHANGED: "connector_unconfirmed", TARGET_NOT_READY: "connector_unconfirmed" };
-const publicObservation = ({ requestId, delivery, phase, reason, evidence, recovery, resumes, chatUrl, approvalCancelled }) =>
-  ({ requestId, delivery, phase, ...(reason ? { reason } : {}), evidence, recovery, resumes,
+const publicObservation = ({ requestId, delivery, phase, reason, evidence, recovery, resumes, chatUrl, approvalCancelled, markerCount }) =>
+  ({ requestId, delivery, phase: markerCount > 1 ? "failed" : phase,
+    ...(markerCount > 1 ? { reason: "duplicate_marker" } : reason ? { reason } : {}), evidence, recovery, resumes,
     ...(chatUrl ? { chatUrl } : {}), ...(approvalCancelled ? { approvalCancelled: true } : {}) });
 // Account cooldown after a rate limit: 5, 15, then 30 minutes until a response completes.
 const cooldownSteps = [5 * 60_000, 15 * 60_000, 30 * 60_000];
@@ -532,6 +533,8 @@ export class ChatSessionService {
   }
 
   async #observe(page, record, save, recover) {
+    // Duplicate evidence is durable: a later redraw hiding one turn cannot make it unique.
+    if (record.markerCount > 1) return { phase: "failed", reason: "duplicate_marker" };
     const apply = observation => {
       record.phase = observation.phase;
       record.reason = observation.reason;
@@ -548,14 +551,22 @@ export class ChatSessionService {
         record.delivery = observation.assistantProgress || record.delivery === "progress_observed" ? "progress_observed" : "message_observed";
         if (record.mode !== "temporary" && conversationUrl(observation.chatUrl)) record.chatUrl = observation.chatUrl;
       }
+      if (record.markerCount > 1) {
+        record.phase = "failed";
+        record.reason = "duplicate_marker";
+        record.recovery = "none";
+        delete record.result;
+        delete record.approval;
+        return;
+      }
       if (observation.result) record.result = observation.result;
       record.approval = rememberApproval(record, observation.approval, this.#clock.now());
       if (observation.phase === "complete") record.recovery = "none";
     };
     let current = await this.#settle(page, record, await this.#sample(page, record, true).catch(() => ({ phase: "load_failed" })));
-    if (recover) current = await this.#stayInChat(page, record, save, current);
+    if (recover && !(current.markerCount > 1)) current = await this.#stayInChat(page, record, save, current);
     apply(current);
-    if (recover && ["load_failed", "disconnected"].includes(current.phase)) {
+    if (recover && !(record.markerCount > 1) && ["load_failed", "disconnected"].includes(current.phase)) {
       if (!record.chatUrl || record.resumes >= record.maxResumes) record.recovery = "exhausted";
       else {
         record.recovery = "in_progress";
@@ -567,7 +578,7 @@ export class ChatSessionService {
           current = await this.#settle(page, record, await this.#sample(page, record, false));
         } catch { current = { phase: "load_failed" }; }
         apply(current);
-        record.recovery = ["load_failed", "disconnected"].includes(current.phase)
+        record.recovery = !(record.markerCount > 1) && ["load_failed", "disconnected"].includes(current.phase)
           ? record.resumes >= record.maxResumes ? "exhausted" : "in_progress" : "none";
       }
     }
@@ -642,7 +653,7 @@ export class ChatSessionService {
       if (!record) return null;
       await this.#settleUncertain(record, save);
       let live;
-      if (record.delivery !== "not_sent" && !["complete", "stopped"].includes(record.phase)) {
+      if (record.delivery !== "not_sent" && !(record.markerCount > 1) && !["complete", "stopped"].includes(record.phase)) {
         let page;
         try { page = await this.#pageFor(requestId); }
         catch { record.phase = "load_failed"; record.evidence = "none"; await save(record); }
@@ -659,7 +670,7 @@ export class ChatSessionService {
   // The marker is the durable, unique identity of the user message which
   // produced the collected result. Consumers must not match only prompt text.
   readResultEvidence(requestId) {
-    const result = record => record?.phase === "complete" && typeof record.result === "string"
+    const result = record => record?.phase === "complete" && !(record.markerCount > 1) && typeof record.result === "string"
       ? { text: record.result, ...(record.marker ? { marker: record.marker } : {}) } : null;
     if (!this.#state?.active) return this.#readSnapshot(requestId).then(result);
     return this.#run(requestId, result);
@@ -691,6 +702,7 @@ export class ChatSessionService {
       if (!record) return null;
       const refuse = reason => ({ clicked: false, reason, observation: publicObservation(record) });
       if (record.approvalCancelled) return refuse("approval_cancelled");
+      if (record.markerCount > 1) return refuse("approval_ambiguous");
       if (record.approval?.id !== cardId) return refuse("approval_changed");
       record.approval = rememberApproval(record, record.approval, this.#clock.now());
       // Persisted before the click: a card is clicked at most once, also across restarts.
@@ -758,7 +770,7 @@ export class ChatSessionService {
       if (record.delivery === "not_sent") {
         record.phase = "stopped";
         await save(record);
-      } else if (!["complete", "stopped"].includes(record.phase)) {
+      } else if (!(record.markerCount > 1) && !["complete", "stopped"].includes(record.phase)) {
         const page = await this.#pageFor(requestId);
         await this.#observe(page, record, save, false);
         if (record.phase === "running") {
