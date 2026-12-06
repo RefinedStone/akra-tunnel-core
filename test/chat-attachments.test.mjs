@@ -64,6 +64,19 @@ async function harness(t, { upload = () => ({}), edit = () => {}, withOff = true
     group.append(image, remove);
     tray.append(group);
   };
+  // A preview in an unnamed wrapper: only the image inside names the file.
+  const card = name => {
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-testid", "attachment-card");
+    const image = document.createElement("img");
+    image.alt = name;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.setAttribute("aria-label", "Remove file");
+    remove.addEventListener("click", () => { state.removed++; wrapper.remove(); });
+    wrapper.append(image, remove);
+    tray.append(wrapper);
+  };
   const cdp = {
     attached: false,
     attach() { this.attached = true; },
@@ -83,7 +96,8 @@ async function harness(t, { upload = () => ({}), edit = () => {}, withOff = true
           emit("Network.requestWillBeSent", { requestId: create, request: { method: "POST", url: "https://chatgpt.com/backend-api/files", postData: JSON.stringify({ file_name: name }) } });
           emit("Network.responseReceived", { requestId: create, response: { status: answer.create } });
           if (answer.create !== 200) continue;
-          if (answer.preview) answer.late ? setTimeout(() => tile(name), answer.late) : tile(name);
+          const show = answer.card ? card : tile;
+          if (answer.preview) answer.late ? setTimeout(() => show(name), answer.late) : show(name);
           bodies.set(process, answer.lines.join("\n") + "\n");
           emit("Network.requestWillBeSent", { requestId: process, request: { method: "POST", url: "https://chatgpt.com/backend-api/files/process_upload_stream", postData: JSON.stringify({ file_name: name }) } });
           emit("Network.responseReceived", { requestId: process, response: { status: answer.process } });
@@ -191,6 +205,17 @@ test("an image that is not this job's blocks the send", async t => {
   const result = await f.service.submit({ ...request, attachments });
   assert.equal(result.delivery, "not_sent");
   assert.equal(f.state.sends, 0);
+});
+
+test("a preview in an unnamed wrapper is sent with, and removed as, this job's file", async t => {
+  const sent = await harness(t, { upload: () => ({ card: true }) });
+  const ok = await sent.service.submit({ ...request, attachments: await sent.files(["akra-1-aa.png"]) });
+  assert.equal(ok.delivery, "host_acknowledged");
+  const failed = await harness(t, { upload: () => ({ card: true, lines: ['{"event":"file.processing.failed"}'] }) });
+  const result = await failed.service.submit({ ...request, attachments: await failed.files(["akra-1-aa.png"]) });
+  assert.equal(result.reason, "attachment_failed");
+  assert.equal(failed.state.removed, 1);
+  assert.equal(failed.tray.children.length, 0);
 });
 
 test("a preview that appears after another file failed is removed too", async t => {

@@ -194,7 +194,14 @@ export function attachmentDom({ action, expectedUrl, names = [], token }) {
     .filter(node => !node.closest(mention) && !composer.contains(node) && visible(node));
   const nameOf = node => normalize(node.getAttribute("alt") || node.getAttribute("aria-label")
     || node.closest('[role="group"][aria-label],button[aria-label],[role="button"][aria-label]')?.getAttribute("aria-label"));
-  const owner = node => patterns.findIndex(pattern => pattern.test(nameOf(node)));
+  const named = node => patterns.findIndex(pattern => pattern.test(nameOf(node)));
+  // An unnamed wrapper belongs to a file when every named preview inside it is that file's.
+  const owner = node => {
+    const index = named(node);
+    if (index >= 0 || node.matches("img")) return index;
+    const inner = [...node.querySelectorAll('img[alt],[data-testid*="file-thumbnail"],[role="group"][aria-label]')].map(named);
+    return inner.length > 0 && inner.every(value => value === inner[0]) ? inner[0] : -1;
+  };
   if (action === "state") {
     const seen = new Set(tiles.map(owner).filter(index => index >= 0));
     const progress = [...form.querySelectorAll('[data-testid="file-upload-progress"],[role="progressbar"],[aria-busy="true"]')].some(visible);
