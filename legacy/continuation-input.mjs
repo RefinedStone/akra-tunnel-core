@@ -21,7 +21,11 @@ export async function selectPlugins({ read, insertText, assertActive, wait = pau
       if (result.error !== "PLUGIN_SELECTION_UNAVAILABLE") check(result);
       await wait(250);
     }
-    if (!picked) throw new Error("PLUGIN_SELECTION_UNAVAILABLE");
+    if (!picked) {
+      // Otherwise the typed query stays, and every later job stops on it as a user draft.
+      try { assertActive(); await read("clear_query", { query, plugins: selected }); } catch {}
+      throw new Error("PLUGIN_SELECTION_UNAVAILABLE");
+    }
     selected.push(plugin);
     let confirmed = false;
     for (let i = 0; i < 12; i++) {

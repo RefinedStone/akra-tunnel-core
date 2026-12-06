@@ -60,7 +60,7 @@ export function continuationDom({ expectedUrl, action = "observe", expectedTurnI
   const loadError = !last && !composer && main && [...main.querySelectorAll('div,p,span')].filter(visible)
     .some(el => /^(이 ChatGPT 대화를 불러올 수 없습니다|Unable to load (?:this ChatGPT )?conversation)[.!]?$/i.test(normalize(el.textContent)));
   const pageRetry = loadError ? controls.filter(el => main.contains(el) && /^(다시 시도|Retry|Try again)$/i.test(label(el)) && !el.disabled) : [];
-  const attachments = [...(composerRegion?.querySelectorAll('img,[data-testid*="attachment"],[data-testid*="file-thumbnail"],[data-testid="file-upload-progress"],[aria-label*="Remove attachment"],[aria-label*="Remove file"],[aria-label*="첨부 파일 삭제"],[aria-label*="파일 삭제"],[aria-label*="파일 제거"],[aria-label*="첨부 제거"]') || [])].some(el => !el.closest(mentionSelector));
+  const attachments = [...(composerRegion?.querySelectorAll('img:not(.ProseMirror-separator),[data-testid*="attachment"],[data-testid*="file-thumbnail"],[data-testid="file-upload-progress"],[aria-label*="Remove attachment"],[aria-label*="Remove file"],[aria-label*="첨부 파일 삭제"],[aria-label*="파일 삭제"],[aria-label*="파일 제거"],[aria-label*="첨부 제거"]') || [])].some(el => !el.closest(mentionSelector));
   const accountNode = [...document.querySelectorAll('[data-testid="profile-menu"],[role="menu"],[aria-label*="프로필"],[aria-label*="Profile"]')].filter(visible).find(el => /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(label(el)));
   const account = accountNode ? label(accountNode).match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i)?.[0] || null : null;
   const phase = pageRetry.length === 1 && !busy && !approval ? "load_failed" : location.href !== expectedUrl || !last || !turnId || !composer ? "unknown" : approval ? "blocked" : stopped ? "stopped" : !busy && final ? "complete" : disconnected ? "disconnected" : busy && failure ? "unknown" : busy ? "running" : failure ? "failed" : "unknown";
@@ -103,12 +103,28 @@ export function continuationDom({ expectedUrl, action = "observe", expectedTurnI
     composer.focus(); return { focused: true };
   }
   if (action === "plugin_state") return { selectedPlugins, draftText };
+  // Removes only this job's own unmatched mention query, so a later job does not stop on it as a user draft.
+  if (action === "clear_query") {
+    if (draftText !== normalize(query) || !samePlugins(selectedPlugins, plugins)) return { cleared: false };
+    const range = document.createRange(), selection = window.getSelection();
+    range.selectNodeContents(composer);
+    const chip = [...composer.querySelectorAll(mentionSelector)].at(-1);
+    if (chip) range.setStartAfter(chip);
+    composer.focus(); selection.removeAllRanges(); selection.addRange(range);
+    document.execCommand("delete");
+    return { cleared: true };
+  }
   if (action === "select_plugin") {
     if (draftText !== normalize(query) || !samePlugins(selectedPlugins, plugins)) return { error: "DRAFT_CHANGED" };
     // menuOnly limits the click to an enabled entry of an open listbox or menu.
-    const candidates = controls.filter(el => !composerRegion?.contains(el) && !el.disabled &&
-      (!menuOnly || (el.closest('[role="listbox"],[role="menu"]') && el.getAttribute("aria-disabled") !== "true")) &&
-      (label(el) === plugin.name || label(el).startsWith(plugin.name + " ")));
+    // The mention menu seen 2026-12-07 has neither role. Its row carries the app ID and a name span, and its
+    // label joins the name and description without a space. Such a row matches only by exact app ID and name.
+    const appRow = el => el.getAttribute("data-list-navigation-item") === "true" && el.getAttribute("data-plugin-impression-id") === plugin.appId
+      && el.getAttribute("aria-disabled") !== "true"
+      && [...el.querySelectorAll("span")].some(node => !node.childElementCount && normalize(node.textContent) === plugin.name);
+    const candidates = controls.filter(el => !composerRegion?.contains(el) && !el.disabled && (appRow(el) ||
+      ((!menuOnly || (el.closest('[role="listbox"],[role="menu"]') && el.getAttribute("aria-disabled") !== "true")) &&
+      (label(el) === plugin.name || label(el).startsWith(plugin.name + " ")))));
     if (candidates.length !== 1) return { error: "PLUGIN_SELECTION_UNAVAILABLE" };
     candidates[0].click(); return { selected: true };
   }

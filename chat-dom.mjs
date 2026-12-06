@@ -242,8 +242,9 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
     };
   };
   if (usesChip && !selectedChip()) return { clicked: false, phase, reason: "connector_unconfirmed" };
+  // ProseMirror draws an empty separator image after an inline chip (2026-12-07). It is not an attachment.
   const notReady = !composer ? "composer" : !region ? "region" : stops.length ? "stop" : bootstrap && turns.length ? "turns" : matched ? "marker"
-    : [...region.querySelectorAll('img,[data-testid*="attachment"],[data-testid*="file-thumbnail"]')].some(node => !node.closest(mention)) ? "attachment"
+    : [...region.querySelectorAll('img:not(.ProseMirror-separator),[data-testid*="attachment"],[data-testid*="file-thumbnail"]')].some(node => !node.closest(mention)) ? "attachment"
     : mentions.length !== (usesChip ? 1 : 0) || mentions.some(node => !composer.contains(node)) ? "mention" : null;
   if (notReady) return { ready: false, phase, ...(issue ? { reason: issue } : {}), diagnostic: diagnose(notReady) };
   function textOf() {
