@@ -12,6 +12,8 @@ import { acquireHostLease, ChatSessionService } from "../chat.mjs";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const conversation = "https://chatgpt.com/c/00000000-0000-4000-8000-000000000001";
 const request = { requestId: "job", session: { mode: "new" }, instruction: "fixture", maxResumes: 2 };
+// The submit reads the send point again at most this many times (chat.mjs SEND_SETTLE_READS).
+const SETTLE_READS = 10;
 
 async function harness(t) {
   const home = await mkdtemp(path.join(os.tmpdir(), "akra-core-"));
@@ -683,4 +685,32 @@ test("duplicate markers seen by the Stop action fail the job durably", async t =
   assert.deepEqual([stopped.phase, stopped.reason], ["failed", "duplicate_marker"]);
   f.reply("stop", undefined);
   await assertDuplicateAfterRestart(f, f.lease);
+});
+
+test("duplicate markers seen by a send-point settle read fail the job durably and press nothing", async t => {
+  for (const at of [1, SETTLE_READS]) {
+    const f = await harness(t);
+    f.useCdp();
+    let reads = 0;
+    // Before `at` the send point keeps moving; the read at `at` sees two markers.
+    f.reply("confirm", () => ++reads >= at ? duplicate : { point: { x: 25, y: 35 + reads * 10 } });
+    const result = await f.make(f.lease, { clock: f.clock }).submit(request);
+    assert.deepEqual([result.delivery, result.phase, result.reason], ["not_sent", "failed", "duplicate_marker"], `at ${at}`);
+    assert.equal(f.presses(), 0);
+    f.reply("confirm", undefined);
+    await assertDuplicateAfterRestart(f, f.lease);
+  }
+});
+
+test("a send point that moves after it held and after the journal write is never pressed", async t => {
+  const f = await harness(t);
+  f.useCdp();
+  let reads = 0;
+  // The settle read agrees with the prepared point; the confirmation after the durable write does not.
+  f.reply("confirm", () => ({ point: { x: 25, y: ++reads === 1 ? 35 : 85 } }));
+  const result = await f.make(f.lease, { clock: f.clock }).submit(request);
+  assert.equal(result.delivery, "not_sent");
+  assert.equal(f.presses(), 0);
+  assert.equal(f.actions.at(-1), "clear");
+  assert.equal((await storedJob(f.home)).sendAttempts, 0);
 });

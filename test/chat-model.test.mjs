@@ -120,8 +120,9 @@ test("dropdown picker: a test id row is picked, the closed menu is reopened, the
 });
 
 test("a model or effort that cannot be picked is not_sent with no draft and a closed picker", async t => {
+  // A position never names a test id row, so a dropdown page refuses a position choice instead of picking another model.
   for (const [variant, choice] of [["power", { model: "position:9" }], ["dropdown", { model: "model-switcher-gpt-6-locked" }],
-    ["dropdown", { effort: 3 }], ["power", { effort: 7 }]]) {
+    ["dropdown", { effort: 3 }], ["power", { effort: 7 }], ["dropdown", { model: "position:1", effort: 1 }]]) {
     const f = await harness(t, variant);
     const result = await f.host.submit({ ...request, ...choice });
     assert.deepEqual([result.delivery, result.reason], ["not_sent", "model_unavailable"], JSON.stringify(choice));
