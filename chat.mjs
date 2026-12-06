@@ -186,7 +186,7 @@ export class ChatSessionService {
           this.#assertActive(page);
           await page.focus();
           this.#assertActive(page);
-          return page.evaluate(chatDom, { action: "focus", marker: record.marker, expectedUrl: startUrl, bootstrap: mode !== "continue" });
+          return this.#dom(page, record, { action: "focus", expectedUrl: startUrl, bootstrap: mode !== "continue" });
         };
         let ready;
         do {
@@ -210,17 +210,17 @@ export class ChatSessionService {
           if (!page.cdp.isAttached()) throw new Error("CHAT_CDP_UNAVAILABLE");
           this.#assertActive(page);
           const args = { marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue", chip: connector };
-          let prepared = await page.evaluate(chatDom, { ...args, action: "prepare" });
+          let prepared = await this.#dom(page, record, { ...args, action: "prepare" });
           // The send button can appear a moment after the draft. Wait for it, then drop the draft if it never came.
           const sendBy = this.#clock.now() + this.#readyMs;
           while (!prepared.point && prepared.inserted && this.#clock.now() < sendBy) {
             await this.#clock.sleep(Math.min(200, Math.max(0, sendBy - this.#clock.now())));
             this.#assertActive(page);
-            prepared = await page.evaluate(chatDom, { ...args, action: "confirm" });
+            prepared = await this.#dom(page, record, { ...args, action: "confirm" });
           }
           if (!prepared.point && prepared.inserted) {
             this.#assertActive(page);
-            await page.evaluate(chatDom, { ...args, action: "clear" });
+            await this.#dom(page, record, { ...args, action: "clear" });
           }
           if (!prepared.point) {
             if (prepared.phase) {
@@ -233,7 +233,7 @@ export class ChatSessionService {
             record.delivery = "sending";
             await save(record);
             this.#assertActive(page);
-            const confirmed = await page.evaluate(chatDom, { ...args, action: "confirm" });
+            const confirmed = await this.#dom(page, record, { ...args, action: "confirm" });
             if (!confirmed.point) {
               record.delivery = "not_sent";
               if (confirmed.phase) record.phase = confirmed.phase;
@@ -244,8 +244,8 @@ export class ChatSessionService {
               // Journal the single authorized dispatch before any CDP mouse event.
               record.sendAttempts = 1;
               await save(record);
-              await this.#clickOnce(page, args, confirmed.point);
-              record.delivery = await this.#accepted(page, record.marker) ? "host_acknowledged" : "send_uncertain";
+              await this.#clickOnce(page, record, args, confirmed.point);
+              record.delivery = await this.#accepted(page, record) ? "host_acknowledged" : "send_uncertain";
             }
           }
         } else {
@@ -259,7 +259,7 @@ export class ChatSessionService {
           this.#assertActive(page);
           record.sendAttempts = 1;
           await save(record);
-          const sent = await page.evaluate(chatDom, { action: "send", marker: record.marker, draft, expectedUrl: startUrl, bootstrap: mode !== "continue", chip: connector });
+          const sent = await this.#dom(page, record, { action: "send", draft, expectedUrl: startUrl, bootstrap: mode !== "continue", chip: connector });
           record.delivery = sent.clicked === true ? "host_acknowledged" : sent.clicked === false ? "not_sent" : "send_uncertain";
           if (sent.clicked !== true && sent.phase) {
             record.phase = sent.phase;
@@ -293,14 +293,14 @@ export class ChatSessionService {
   }
 
   // One trusted click (oracle, MIT). It is never repeated, whatever follows.
-  async #clickOnce(page, args, { x, y }) {
+  async #clickOnce(page, record, args, { x, y }) {
     const cdp = page.cdp;
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
       this.#assertActive(page);
       if (await page.url() !== args.expectedUrl) throw new Error("CHAT_TARGET_CHANGED");
       this.#assertActive(page);
       // Each CDP round trip can yield to navigation, takeover or a composer edit.
-      const current = await page.evaluate(chatDom, { ...args, action: "confirm" });
+      const current = await this.#dom(page, record, { ...args, action: "confirm" });
       this.#assertActive(page);
       if (!current.point || current.point.x !== x || current.point.y !== y ||
           await page.url() !== args.expectedUrl) throw new Error("CHAT_TARGET_CHANGED");
@@ -310,12 +310,26 @@ export class ChatSessionService {
     }
   }
 
+  // Duplicate request markers make the result and every click target ambiguous. Each DOM action
+  // keeps the strongest count it saw, so a later redraw or host restart cannot hide it.
+  async #dom(page, record, args) {
+    const seen = await page.evaluate(chatDom, { ...args, marker: record.marker });
+    if (seen?.reason === "duplicate_marker") {
+      record.markerCount = Math.max(record.markerCount ?? 0, Number.isSafeInteger(seen.markerCount) ? seen.markerCount : 2);
+      record.phase = "failed";
+      record.reason = "duplicate_marker";
+      record.recovery = "none";
+      delete record.result;
+    }
+    return seen;
+  }
+
   // A trusted click reports no result, so acceptance is the marker in a user turn before the readiness deadline.
-  async #accepted(page, marker) {
+  async #accepted(page, record) {
     const deadline = this.#clock.now() + this.#readyMs;
     do {
       this.#assertActive(page);
-      const seen = await page.evaluate(chatDom, { action: "observe", marker }).catch(() => ({}));
+      const seen = await this.#dom(page, record, { action: "observe" }).catch(() => ({}));
       if (seen.markerObserved) return true;
       if (this.#clock.now() >= deadline) return false;
       await this.#clock.sleep(Math.min(200, Math.max(0, deadline - this.#clock.now())));
@@ -514,7 +528,7 @@ export class ChatSessionService {
       return { phase: "load_failed" };
     }
     if (url !== origin + "/" && url !== origin + "/?temporary-chat=true" && !conversationUrl(url)) return { phase: "blocked" };
-    return page.evaluate(chatDom, { action: "observe", marker: record.marker, expectedUrl: url });
+    return this.#dom(page, record, { action: "observe", expectedUrl: url });
   }
 
   // Complete only when a second look after the settle time shows the same finished answer.
@@ -613,7 +627,7 @@ export class ChatSessionService {
       const readTarget = async () => {
         this.#assertActive(page);
         if (await page.url() !== observedUrl) return null;
-        const seen = await page.evaluate(chatDom, { action: "observe", marker: record.marker, expectedUrl: observedUrl });
+        const seen = await this.#dom(page, record, { action: "observe", expectedUrl: observedUrl });
         this.#assertActive(page);
         return seen;
       };
@@ -640,7 +654,7 @@ export class ChatSessionService {
       }
       await this.#clock.sleep(handoffMs);
       const url = await page.url();
-      const mode = await page.evaluate(chatDom, { action: "chat_mode", marker: record.marker, expectedUrl: url });
+      const mode = await this.#dom(page, record, { action: "chat_mode", expectedUrl: url });
       if (mode.ready === true) return await this.#settle(page, record, await this.#sample(page, record, false));
     } catch { return await reject(); }
     return blocked;
@@ -725,7 +739,9 @@ export class ChatSessionService {
         const url = await page.url();
         this.#assertActive(page);
         if (url !== expectedUrl) return { state: "changed" };
-        return page.evaluate(chatDom, { action: "approve", marker: record.marker, expectedUrl, cardId, choice: decision === "deny" ? "deny" : "allow" });
+        const seen = await this.#dom(page, record, { action: "approve", expectedUrl, cardId, choice: decision === "deny" ? "deny" : "allow" });
+        if (seen.reason === "duplicate_marker") await save(record);
+        return seen;
       };
       let target;
       // A click while Stop is visible can fail with "Invalid conversation body" (codex-chatgpt-web).
@@ -776,12 +792,12 @@ export class ChatSessionService {
         if (record.phase === "running") {
           const url = await page.url();
           this.#assertActive(page);
-          const result = await page.evaluate(chatDom, { action: "stop", marker: record.marker, expectedUrl: url });
+          const result = await this.#dom(page, record, { action: "stop", expectedUrl: url });
           if (result.clicked) {
             record.phase = "stopped";
             record.recovery = "none";
-            await save(record);
           }
+          await save(record);
         }
       }
       return publicObservation(record);

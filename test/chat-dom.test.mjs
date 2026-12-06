@@ -327,7 +327,7 @@ test("G2 counts visible matching user markers without counting nested selectors 
   assert.deepEqual([result.markerCount, result.phase, result.reason, result.result], [2, "failed", "duplicate_marker", undefined]);
   for (const action of ["stop", "approve", "send"]) {
     const ambiguous = run(`<main>${user}${user}${answer("answer")}${copy}</main>${composer}`, { action });
-    assert.equal(ambiguous.clicked, false);
+    assert.deepEqual([ambiguous.clicked, ambiguous.reason, ambiguous.markerCount], [false, "duplicate_marker", 2]);
   }
   assert.equal(observe(`<main>${user}${answer("answer")}${copy}</main>${composer}`).markerCount, 1);
 });
