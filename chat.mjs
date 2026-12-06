@@ -447,7 +447,8 @@ export class ChatSessionService {
     const state = await this.#until(page, context, next => next.open === true || !!next.control);
     if (!state) return null;
     if (state.open) return state;
-    await this.#click(page, context, state.control, next => !next.open && next.control);
+    // Some pickers open on the press, so only the release may find the menu open.
+    await this.#click(page, context, state.control, (next, type) => (type === "mouseReleased" || !next.open) && next.control);
     return this.#until(page, context, next => next.open === true);
   }
 
@@ -461,7 +462,7 @@ export class ChatSessionService {
 
   async #click(page, context, { x, y, targetId }, target) {
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
-      const current = target(await this.#read(page, context));
+      const current = target(await this.#read(page, context), type);
       if (!current || current.targetId !== targetId || current.x !== x || current.y !== y ||
           await page.url() !== context.expectedUrl) throw new Error("CHAT_PICKER_CHANGED");
       this.#assertActive(page);
