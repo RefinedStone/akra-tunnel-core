@@ -407,12 +407,43 @@ test("a send button drawn after the draft gets the one press; one that never com
   assert.ok(never.clock.at <= 1_000);
 });
 
+test("a send button that moves after the draft gets the one press only where it holds; one that never holds leaves no draft", async t => {
+  const moved = await harness(t);
+  moved.useCdp();
+  // The composer slides down once after the draft, as ChatGPT's did on 2026-12-06.
+  moved.confirm({ point: { x: 25, y: 85 } });
+  moved.sample({ phase: "running", markerObserved: true });
+  const sent = await moved.make(moved.lease, { clock: moved.clock, readinessMs: 1_000 }).submit(request);
+  assert.equal(sent.delivery, "host_acknowledged");
+  assert.equal(moved.presses(), 1);
+  assert.deepEqual(moved.actions.slice(0, 5), ["focus", "prepare", "confirm", "confirm", "confirm"]);
+
+  const moving = await harness(t);
+  moving.useCdp();
+  let y = 35;
+  moving.onSleep(() => { y += 10; moving.confirm({ point: { x: 25, y } }); });
+  const dropped = await moving.make(moving.lease, { clock: moving.clock, readinessMs: 1_000 }).submit(request);
+  assert.deepEqual([dropped.delivery, dropped.phase], ["not_sent", "unknown"]);
+  assert.deepEqual(moving.input, []);
+  assert.equal(moving.actions.at(-1), "clear");
+
+  // A never-shown view moves only on input: each settle read follows a hover, and the one press comes after them.
+  const hidden = await harness(t);
+  hidden.useCdp();
+  hidden.onInput(type => { if (type === "mouseMoved") hidden.confirm({ point: { x: 25, y: 85 } }); });
+  hidden.sample({ phase: "running", markerObserved: true });
+  const shown = await hidden.make(hidden.lease, { clock: hidden.clock, readinessMs: 1_000, inputDrivenFrames: true }).submit(request);
+  assert.equal(shown.delivery, "host_acknowledged");
+  assert.deepEqual(hidden.input.map(([, type]) => type), ["mouseMoved", "mouseMoved", "mouseMoved", "mousePressed", "mouseReleased"]);
+});
+
 test("an unconfirmed trusted press is send_uncertain and never repeats across a restart", async t => {
   const f = await harness(t);
   f.useCdp();
   const host = f.make(f.lease, { clock: f.clock, readinessMs: 1_000 });
   assert.equal((await host.submit(request)).delivery, "send_uncertain");
-  assert.equal(f.clock.at, 1_000);
+  // One settle read of the send point, then the readiness time for the marker.
+  assert.equal(f.clock.at, 1_150);
   f.failInput();
   assert.equal((await host.submit({ ...request, requestId: "lost" })).delivery, "send_uncertain");
   assert.equal(f.presses(), 2);

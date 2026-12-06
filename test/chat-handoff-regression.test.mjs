@@ -80,7 +80,8 @@ test("an answer revealed by Stay must settle before it becomes a durable result"
   assert.equal(await f.host.readResult(request.requestId), null);
   assert.equal((await f.host.observe(request.requestId)).phase, "complete");
   assert.equal(await f.host.readResult(request.requestId), "finished answer");
-  assert.deepEqual(f.sleeps, [1000, 50, 50]);
+  // 150 is the send point's settle read before the one press.
+  assert.deepEqual(f.sleeps, [150, 1000, 50, 50]);
   assert.deepEqual(f.calls, ["mousePressed", "mouseReleased"]);
 });
 
