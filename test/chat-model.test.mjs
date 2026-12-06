@@ -15,7 +15,8 @@ const connector = { name: "Akra Tunnel", appId: "asdk_app_tunnel" };
 
 // Runs the shipped page functions in a behavioral picker fixture. No real page, account or model turn is used.
 // CDP input lands where its point hits: each element has its own 10px column.
-async function harness(t, variant, { cdp = true, options = {}, hooks = {} } = {}) {
+// pressOpens: the picker control acts on the press, as the ChatGPT page's menu did on 2026-12-06.
+async function harness(t, variant, { cdp = true, options = {}, hooks = {}, pressOpens = false } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "akra-core-model-"));
   t.after(() => rm(home, { force: true, recursive: true }));
   const lease = await acquireHostLease(home);
@@ -66,7 +67,11 @@ async function harness(t, variant, { cdp = true, options = {}, hooks = {} } = {}
       if (!this.attached) throw new Error("NOT_ATTACHED");
       state.input.push([method, params.type, params.key].filter(Boolean).join(":"));
       state.events.push({ method, type: params.type, key: params.key, url: window.location.href, takeover: state.takeover, gated: state.gated });
-      if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") document.elementFromPoint(params.x, params.y)?.click();
+      if (method === "Input.dispatchMouseEvent" && (params.type === "mouseReleased" || params.type === "mousePressed")) {
+        const target = document.elementFromPoint(params.x, params.y);
+        const onPress = pressOpens && target?.getAttribute("aria-haspopup") === "menu";
+        if (onPress === (params.type === "mousePressed")) target?.click();
+      }
       if (method === "Input.dispatchKeyEvent" && params.type === "keyDown") {
         (document.activeElement ?? document.body).dispatchEvent(new window.KeyboardEvent("keydown", { key: params.key, bubbles: true }));
       }
@@ -95,6 +100,14 @@ test("power picker: a row behind the view toggle and a slider position are picke
   assert.ok(onlyTrustedPicks(f.state.input), f.state.input.join());
   assert.equal(f.state.inserted.length, 1);
   assert.match(f.state.inserted[0], /^\[akra-chat:[a-f0-9-]+\]\n\nfixture$/);
+});
+
+test("a picker that opens on the press is still picked, closed and sent once", async t => {
+  const f = await harness(t, "power", { pressOpens: true });
+  const result = await f.host.submit({ ...request, model: "position:1", effort: 4 });
+  assert.deepEqual([result.delivery, result.reason], ["host_acknowledged", undefined]);
+  assert.deepEqual([f.picked(), f.level(), f.open(), f.state.sends], [1, 4, false, 1]);
+  assert.ok(onlyTrustedPicks(f.state.input), f.state.input.join());
 });
 
 test("dropdown picker: a test id row is picked, the closed menu is reopened, the effort is set and the draft is sent once", async t => {

@@ -33,6 +33,9 @@ const publicObservation = ({ requestId, delivery, phase, reason, evidence, recov
 const cooldownSteps = [5 * 60_000, 15 * 60_000, 30 * 60_000];
 // Time for the handoff card to close after "Stay in Chat".
 const handoffMs = 1_000;
+// The send point must hold across two reads this far apart, within this many reads.
+const SEND_SETTLE_MS = 150;
+const SEND_SETTLE_READS = 10;
 // Card text goes only to the caller that observes it; the job file keeps the card id.
 const withApproval = (observation, live) => live?.approval && observation.phase === "blocked" && observation.reason === "approval" ? { ...observation, approval: live.approval } : observation;
 const systemClock = { now: () => Date.now(), sleep: ms => delay(ms) };
@@ -60,11 +63,13 @@ export class ChatSessionService {
   #settleMs;
   #clock;
   #approvalMs;
+  #inputDrivenFrames;
   // shortcut: cooldown lives in memory only, so a host restart forgets it; persist it beside chat-jobs-v1 if restarts hit limits.
   #limits = 0;
   #coolUntil = 0;
 
-  constructor({ home, lease, pageFor, readinessMs = 10_000, settleMs = 2_000, clock = systemClock, approvalMs = 60_000 }) {
+  // inputDrivenFrames: the page view is never shown and draws a frame only on input (a hidden Electron view).
+  constructor({ home, lease, pageFor, readinessMs = 10_000, settleMs = 2_000, clock = systemClock, approvalMs = 60_000, inputDrivenFrames = false }) {
     this.#home = home;
     this.#state = leaseState(lease);
     this.#pageFor = pageFor;
@@ -75,6 +80,7 @@ export class ChatSessionService {
     this.#readyMs = readinessMs;
     this.#settleMs = settleMs;
     this.#clock = clock;
+    this.#inputDrivenFrames = inputDrivenFrames === true;
   }
 
   status() {
@@ -217,6 +223,22 @@ export class ChatSessionService {
             await this.#clock.sleep(Math.min(200, Math.max(0, sendBy - this.#clock.now())));
             this.#assertActive(page);
             prepared = await this.#dom(page, record, { ...args, action: "confirm" });
+          }
+          // The composer can still move after the draft (2026-12-06), and a press at a moving point stops the click
+          // half way. Press only at a point that held across two reads; drop the draft if it never holds.
+          // A never-shown view advances that move only on input, so there each read follows a hover, never a press.
+          for (let reads = 1; prepared.point; reads++) {
+            const held = prepared.point;
+            if (this.#inputDrivenFrames) {
+              this.#assertActive(page);
+              if (await page.url() !== startUrl) throw new Error("CHAT_TARGET_CHANGED");
+              await page.cdp.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: held.x, y: held.y });
+            }
+            await this.#clock.sleep(SEND_SETTLE_MS);
+            this.#assertActive(page);
+            prepared = await page.evaluate(chatDom, { ...args, action: "confirm" });
+            if (prepared.point?.x === held.x && prepared.point?.y === held.y) break;
+            if (reads === SEND_SETTLE_READS) prepared = { inserted: true };
           }
           if (!prepared.point && prepared.inserted) {
             this.#assertActive(page);
@@ -447,7 +469,8 @@ export class ChatSessionService {
     const state = await this.#until(page, context, next => next.open === true || !!next.control);
     if (!state) return null;
     if (state.open) return state;
-    await this.#click(page, context, state.control, next => !next.open && next.control);
+    // Some pickers open on the press, so only the release may find the menu open.
+    await this.#click(page, context, state.control, (next, type) => (type === "mouseReleased" || !next.open) && next.control);
     return this.#until(page, context, next => next.open === true);
   }
 
@@ -461,7 +484,7 @@ export class ChatSessionService {
 
   async #click(page, context, { x, y, targetId }, target) {
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
-      const current = target(await this.#read(page, context));
+      const current = target(await this.#read(page, context), type);
       if (!current || current.targetId !== targetId || current.x !== x || current.y !== y ||
           await page.url() !== context.expectedUrl) throw new Error("CHAT_PICKER_CHANGED");
       this.#assertActive(page);

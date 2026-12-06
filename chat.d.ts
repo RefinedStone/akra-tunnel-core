@@ -110,6 +110,8 @@ export class ChatSessionService {
     clock?: { now(): number; sleep(ms: number): Promise<void> };
     /** Time to decide on an approval card after it is first observed. Default 60000. */
     approvalMs?: number;
+    /** The page view is never shown and draws a frame only on input. The send point is then read after hovers. Default false. */
+    inputDrivenFrames?: boolean;
   });
   /** `cooldownMs` is the time left before a submit may touch the page after a rate limit. */
   status(): { host: boolean; reason?: "chat_host_busy" | "chat_rate_limited"; cooldownMs?: number };
