@@ -193,6 +193,39 @@ test("an image that is not this job's blocks the send", async t => {
   assert.equal(f.state.sends, 0);
 });
 
+test("an unsent job removes only its own preview, never a neighbour's in the same tray", async t => {
+  const f = await harness(t, { upload: () => ({ lines: ['{"event":"file.processing.failed"}'] }) });
+  // The user's own attachment is already in the tray, as a labeled tile with a remove button.
+  const group = f.document.createElement("div");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "user.png");
+  const remove = f.document.createElement("button");
+  remove.setAttribute("aria-label", "Remove file");
+  group.append(remove);
+  f.tray.append(group);
+  const result = await f.service.submit({ ...request, attachments: await f.files(["akra-1-aa.png"]) });
+  assert.equal(result.delivery, "not_sent");
+  assert.deepEqual([...f.tray.children].map(node => node.getAttribute("aria-label")), ["user.png"]);
+});
+
+test("a file card without an image that is not this job's blocks the send", async t => {
+  const f = await harness(t);
+  const attachments = await f.files(["akra-1-aa.png"]);
+  const original = f.tray.append.bind(f.tray);
+  f.tray.append = (...nodes) => {
+    original(...nodes);
+    if (!f.tray.querySelector('[data-testid="attachment-card"]')) {
+      const card = f.document.createElement("div");
+      card.setAttribute("data-testid", "attachment-card");
+      card.textContent = "report.pdf";
+      original(card);
+    }
+  };
+  const result = await f.service.submit({ ...request, attachments });
+  assert.equal(result.delivery, "not_sent");
+  assert.equal(f.state.sends, 0);
+});
+
 test("attachments are checked before any page work", async t => {
   const f = await harness(t);
   const [good] = await f.files(["akra-1-aa.png"]);

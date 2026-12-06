@@ -203,11 +203,18 @@ export function attachmentDom({ action, expectedUrl, names = [], token }) {
   if (action === "remove") {
     const remove = /^(remove( file| attachment)?|delete|첨부 파일 삭제|파일 삭제|파일 제거|첨부 제거|삭제|제거)$/i;
     let pressed = 0;
-    for (const tile of tiles.filter(node => owner(node) >= 0)) {
-      const scope = tile.closest('[role="group"],.composer-attachment-surface,[data-testid*="attachment"]')?.parentElement ?? tile.parentElement;
-      const button = [...(scope?.querySelectorAll('button,[role="button"]') ?? [])]
-        .find(node => visible(node) && remove.test(normalize(node.getAttribute("aria-label") || node.textContent)));
-      if (button) { button.click(); pressed++; }
+    const done = new Set();
+    for (const tile of tiles) {
+      const index = owner(tile);
+      if (index < 0 || done.has(index) || !tile.isConnected) continue;
+      // The nearest remove control around this file's tile, in a scope that holds no tile of another file.
+      const foreign = tiles.filter(node => owner(node) !== index);
+      let button;
+      for (let scope = tile; !button && scope && scope !== form && !foreign.some(node => scope.contains(node)); scope = scope.parentElement) {
+        button = [...scope.querySelectorAll('button,[role="button"]')]
+          .find(node => visible(node) && remove.test(normalize(node.getAttribute("aria-label") || node.textContent)));
+      }
+      if (button) { button.click(); pressed++; done.add(index); }
     }
     return { pressed };
   }
