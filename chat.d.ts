@@ -60,7 +60,7 @@ export type ChatReason =
   | "login" | "cloudflare" | "session_expired" | "approval" | "work_mode"
   | "chat_work_handoff" | "chat_work_handoff_stalled"
   | "rate_limited" | "cooldown"
-  | "message_too_long" | "response_error" | "warning"
+  | "message_too_long" | "response_error" | "warning" | "duplicate_marker"
   /** With `not_sent`: the connector was not in the open mention menu, or its chip was not confirmed. */
   | "connector_not_found" | "connector_unconfirmed"
   /** With `not_sent`: the model or effort cannot be picked (no picker, no `cdp`, unknown or locked, or Pro with a connector), or the pick was not confirmed. */

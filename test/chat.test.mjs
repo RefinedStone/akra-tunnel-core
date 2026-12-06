@@ -20,7 +20,7 @@ async function harness(t) {
   let url = "about:blank", draft, clicks = 0, loads = [], sample = { phase: "unknown" }, lost = false, blocked = false;
   let active = true, focusReply = null, onSleep = () => {}, onLoad = () => {};
   let prepareReply = { point: { x: 25, y: 35 } }, confirmReply, failInput = false, attached = true, failAttach = false, attaches = 0, prepares = 0;
-  const input = [], actions = [];
+  const input = [], actions = [], replies = {};
   let onInput = () => {};
   const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; onSleep(); } };
   const page = {
@@ -31,6 +31,7 @@ async function harness(t) {
     insertText: text => { draft = text; },
     async evaluate(_fn, args) {
       actions.push(args.action);
+      if (replies[args.action]) return replies[args.action](args);
       if (args.action === "focus") return focusReply ?? (blocked ? { phase: "blocked" } : { ready: true });
       if (args.action === "send") {
         assert.equal(draft, args.draft);
@@ -64,7 +65,7 @@ async function harness(t) {
     useCdp(options = {}) { page.cdp = cdp; attached = options.attached ?? true; failAttach = options.failAttach ?? false; },
     get attaches() { return attaches; }, get prepares() { return prepares; }, confirm(reply) { confirmReply = reply; }, prepare(reply) { prepareReply = reply; }, failInput() { failInput = true; },
     presses: () => input.filter(([, type]) => type === "mousePressed").length,
-    onInput(callback) { onInput = callback; },
+    onInput(callback) { onInput = callback; }, reply(action, callback) { replies[action] = callback; },
     focus(reply) { focusReply = reply; }, onSleep(callback) { onSleep = callback; }, onLoad(callback) { onLoad = callback; },
     sample(next, at = conversation) { sample = next; url = at; },
     lose() { lost = true; }, block() { blocked = true; }, takeOver() { active = false; } };
@@ -562,11 +563,93 @@ test("G2 evidence journals a single send and a fresh lease observation, includin
   const next = await acquireHostLease(f.home);
   const restarted = f.make(next);
   f.sample({ phase: "complete", markerObserved: true, markerCount: 2, result: "answer", chatUrl: conversation });
-  await restarted.observe("job");
+  const duplicate = await restarted.observe("job");
+  assert.equal(duplicate.phase, "failed");
+  assert.equal(duplicate.reason, "duplicate_marker");
+  assert.equal(await restarted.readResult("job"), null);
+  assert.equal(await restarted.readResultEvidence("job"), null);
   const after = await snapshot();
   assert.equal(after.sendAttempts, 1);
   assert.equal(after.markerCount, 2);
   assert.ok(after.observedGeneration > before.observedGeneration);
-  assert.equal(f.clicks, 1);
+  f.sample({ phase: "complete", markerObserved: true, markerCount: 1, result: "untrusted later answer", chatUrl: conversation });
+  assert.equal((await restarted.observe("job")).reason, "duplicate_marker");
+  assert.equal((await restarted.submit(request)).reason, "duplicate_marker");
+  assert.equal(await restarted.readResult("job"), null);
   await next.release();
+  const last = await acquireHostLease(f.home);
+  const final = f.make(last);
+  assert.equal((await final.observe("job")).reason, "duplicate_marker");
+  assert.equal(await final.readResult("job"), null);
+  assert.equal((await final.stop("job")).reason, "duplicate_marker");
+  assert.equal(f.clicks, 1);
+  await last.release();
+});
+
+// The review counterexamples: duplicate markers seen by a non-observe step must survive a redraw and a restart.
+const duplicate = { phase: "failed", reason: "duplicate_marker", markerObserved: true, markerCount: 2, ready: false, clicked: false, state: "ambiguous" };
+const storedJob = async home => {
+  const directory = path.join(home, "chat-jobs-v1");
+  return JSON.parse(await readFile(path.join(directory, (await readdir(directory)).find(name => name.endsWith(".json"))), "utf8"));
+};
+async function assertDuplicateAfterRestart(f, lease) {
+  assert.equal((await storedJob(f.home)).markerCount, 2);
+  await lease.release();
+  const next = await acquireHostLease(f.home);
+  const restarted = f.make(next);
+  // The redraw now shows one marker and a finished answer; it must stay refused.
+  f.sample({ phase: "complete", markerObserved: true, markerCount: 1, result: "ambiguous answer", chatUrl: conversation });
+  for (const observed of [await restarted.observe("job"), await restarted.submit(request), await restarted.observe("job")]) {
+    assert.deepEqual([observed.phase, observed.reason], ["failed", "duplicate_marker"]);
+  }
+  assert.equal(await restarted.readResult("job"), null);
+  assert.equal(await restarted.readResultEvidence("job"), null);
+  await next.release();
+}
+
+test("duplicate markers seen while a trusted send is accepted fail the job durably", async t => {
+  const f = await harness(t);
+  f.useCdp();
+  f.reply("observe", () => duplicate);
+  const sent = await f.make(f.lease).submit(request);
+  assert.deepEqual([sent.delivery, sent.phase, sent.reason], ["host_acknowledged", "failed", "duplicate_marker"]);
+  f.reply("observe", undefined);
+  await assertDuplicateAfterRestart(f, f.lease);
+  assert.equal(f.presses(), 1);
+});
+
+test("duplicate markers seen while a Stay click is revalidated fail the job and keep an attempted press", async t => {
+  // Evaluate calls on the Stay path: 1 sample, 2 confirm, 3 before press, 4 before release, 5 chat_mode.
+  for (const [at, presses] of [[3, 0], [4, 1], [5, 1]]) {
+    const f = await harness(t);
+    await f.make(f.lease).submit(request);
+    f.useCdp();
+    let calls = 0;
+    const handoff = () => ++calls >= at ? duplicate : { phase: "blocked", reason: "chat_work_handoff", markerObserved: true, markerCount: 1,
+      stay: { x: 1, y: 2 }, handoffId: "h", chatUrl: conversation };
+    f.sample({ phase: "unknown" });
+    f.reply("observe", handoff);
+    f.reply("chat_mode", handoff);
+    const observed = await f.make(f.lease).observe("job");
+    assert.deepEqual([observed.phase, observed.reason], ["failed", "duplicate_marker"], `at ${at}`);
+    assert.equal(f.presses(), presses, `at ${at}`);
+    assert.equal((await storedJob(f.home)).stayClicked, presses ? true : undefined, `at ${at}`);
+    f.reply("observe", undefined);
+    f.reply("chat_mode", undefined);
+    await assertDuplicateAfterRestart(f, f.lease);
+    assert.equal(f.presses(), presses, `at ${at}`);
+  }
+});
+
+test("duplicate markers seen by the Stop action fail the job durably", async t => {
+  const f = await harness(t);
+  const host = f.make(f.lease);
+  await host.submit(request);
+  f.sample({ phase: "running", markerObserved: true, markerCount: 1, chatUrl: conversation });
+  assert.equal((await host.observe("job")).phase, "running");
+  f.reply("stop", () => duplicate);
+  const stopped = await host.stop("job");
+  assert.deepEqual([stopped.phase, stopped.reason], ["failed", "duplicate_marker"]);
+  f.reply("stop", undefined);
+  await assertDuplicateAfterRestart(f, f.lease);
 });
