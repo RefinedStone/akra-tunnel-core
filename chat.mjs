@@ -40,6 +40,9 @@ const SEND_SETTLE_READS = 10;
 // Upload and processing of all attachments must finish within this time; previews are read this often.
 const ATTACH_MS = 120_000;
 const ATTACH_POLL_MS = 250;
+// Cleanup of an unsent job's previews: at most this long, and done after this many clear reads in a row.
+const DETACH_MS = 30_000;
+const DETACH_CLEAR_READS = 3;
 const samePoint = (a, b) => !!a && !!b && a.x === b.x && a.y === b.y;
 // Card text goes only to the caller that observes it; the job file keeps the card id.
 const withApproval = (observation, live) => live?.approval && observation.phase === "blocked" && observation.reason === "approval" ? { ...observation, approval: live.approval } : observation;
@@ -364,16 +367,19 @@ export class ChatSessionService {
     }
   }
 
-  // Removes this job's previews and waits briefly until none is left.
+  // Removes this job's previews until none is left and no upload is in progress for several reads in a row.
+  // Another file of the batch can still be uploading, so a preview that appears later is removed too.
   async #detach(page, attachments, expectedUrl) {
     const names = attachments.map(file => file.name);
-    this.#assertActive(page);
-    await page.evaluate(attachmentDom, { action: "remove", expectedUrl, names });
-    for (let reads = 0; reads < 12; reads++) {
-      await this.#clock.sleep(ATTACH_POLL_MS);
+    const deadline = this.#clock.now() + DETACH_MS;
+    let clear = 0;
+    while (this.#clock.now() < deadline) {
       this.#assertActive(page);
       const state = await page.evaluate(attachmentDom, { action: "state", expectedUrl, names });
-      if (!state?.matched) return;
+      if (state?.matched) await page.evaluate(attachmentDom, { action: "remove", expectedUrl, names });
+      clear = state?.matched || state?.progress ? 0 : clear + 1;
+      if (clear >= DETACH_CLEAR_READS) return;
+      await this.#clock.sleep(ATTACH_POLL_MS);
     }
   }
 

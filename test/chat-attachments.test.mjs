@@ -83,7 +83,7 @@ async function harness(t, { upload = () => ({}), edit = () => {}, withOff = true
           emit("Network.requestWillBeSent", { requestId: create, request: { method: "POST", url: "https://chatgpt.com/backend-api/files", postData: JSON.stringify({ file_name: name }) } });
           emit("Network.responseReceived", { requestId: create, response: { status: answer.create } });
           if (answer.create !== 200) continue;
-          if (answer.preview) tile(name);
+          if (answer.preview) answer.late ? setTimeout(() => tile(name), answer.late) : tile(name);
           bodies.set(process, answer.lines.join("\n") + "\n");
           emit("Network.requestWillBeSent", { requestId: process, request: { method: "POST", url: "https://chatgpt.com/backend-api/files/process_upload_stream", postData: JSON.stringify({ file_name: name }) } });
           emit("Network.responseReceived", { requestId: process, response: { status: answer.process } });
@@ -191,6 +191,17 @@ test("an image that is not this job's blocks the send", async t => {
   const result = await f.service.submit({ ...request, attachments });
   assert.equal(result.delivery, "not_sent");
   assert.equal(f.state.sends, 0);
+});
+
+test("a preview that appears after another file failed is removed too", async t => {
+  // The first file hits the upload limit at once; the second file's preview appears during cleanup.
+  const f = await harness(t, { upload: name => name.startsWith("akra-1") ? { create: 429 } : { late: 400 } });
+  const result = await f.service.submit({ ...request, attachments: await f.files(["akra-1-aa.png", "akra-2-bb.png"]) });
+  assert.equal(result.reason, "upload_limited");
+  assert.equal(f.state.sends, 0);
+  // Past the late preview's time: nothing of this job is left in the composer.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  assert.equal(f.tray.children.length, 0);
 });
 
 test("an unsent job removes only its own preview, never a neighbour's in the same tray", async t => {
