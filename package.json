@@ -37,6 +37,7 @@
   "files": [
     "chat.d.ts",
     "chat.mjs",
+    "chat-attachments.mjs",
     "chat-dom.mjs",
     "chat-picker.mjs",
     "host-lease.mjs",
