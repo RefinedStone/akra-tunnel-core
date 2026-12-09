@@ -205,3 +205,18 @@ test("a killed host restarts from each on-disk checkpoint", { timeout: 10000 }, 
     });
   }
 });
+
+test("reject a changed record in sealed staging before the commit point", async t => {
+  const { destinationHome, select, writeRecord } = await fixture(t);
+  const name = await writeRecord("complete", complete);
+  await assert.rejects(select(async (from, to) => {
+    if (path.basename(to) === jobs) throw new Error("simulated interruption");
+    await renameFixture(from, to);
+  }), /simulated interruption/);
+  const staging = (await readdir(destinationHome)).find(name => name.startsWith(jobs + ".staging-"));
+  const record = path.join(destinationHome, staging, name);
+  await writeFile(record, "changed");
+  await assert.rejects(select(), /CHAT_HOME_MIGRATION_BROKEN/);
+  await assert.rejects(lstat(path.join(destinationHome, jobs)), { code: "ENOENT" });
+  assert.equal(await readFile(record, "utf8"), "changed");
+});

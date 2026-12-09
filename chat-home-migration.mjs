@@ -44,7 +44,7 @@ async function hasRecoveryEvidence(home) {
   return !!(await info(path.join(home, jobs)) || await info(path.join(home, marker)));
 }
 
-async function readSeal(directory, transactionId) {
+async function readSeal(directory, transactionId, verifyContents = false) {
   if (!(await info(directory))?.isDirectory()) throw broken();
   const manifest = await json(path.join(directory, seal));
   if (manifest === null) return null;
@@ -57,6 +57,7 @@ async function readSeal(directory, transactionId) {
     if (typeof file?.name !== "string" || !recordName.test(file.name) || names.has(file.name) ||
         typeof file.sha256 !== "string" || !sha256.test(file.sha256) ||
         !(await info(path.join(directory, file.name)))?.isFile()) throw broken();
+    if (verifyContents && digest(await readFile(path.join(directory, file.name))) !== file.sha256) throw broken();
     names.add(file.name);
   }
   return manifest;
@@ -85,7 +86,7 @@ async function recover(home, publish) {
     const id = name.slice(stagingPrefix.length);
     if (committed && committed.transactionId !== id) continue;
     const directory = path.join(home, name);
-    const manifest = await readSeal(directory, id);
+    const manifest = await readSeal(directory, id, !committed);
     if (!manifest) {
       incompleteStages.push(name);
       continue;
