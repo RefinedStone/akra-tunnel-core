@@ -172,7 +172,7 @@ export function createContinuationHost({ home, onStatus = () => {}, discoveryTim
     async reconnect(watch) {
       if (stopped || interrupted.has(watch.id) || !store.status(watch.id).enabled) throw new Error("WATCH_PAUSED");
       const view = await viewFor(watch), o = await evalDom(view, { expectedUrl: watch.chatUrl });
-      if (o.chatUrl !== watch.chatUrl || o.turnId !== watch.recovery?.turnId || o.phase !== "disconnected" || !o.composerEmpty || o.attachments) return;
+      if (o.chatUrl !== watch.chatUrl || o.turnId !== watch.recovery?.turnId || o.phase !== "disconnected" || o.reason === "akra_managed_chat" || !o.composerEmpty || o.attachments) return;
       // Reloading restores the stream; it does not cancel the server-side turn.
       await loadConversation(view, watch.chatUrl);
     },

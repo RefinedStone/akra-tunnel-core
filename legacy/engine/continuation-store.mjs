@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { CHAT_TAG_PATTERN } from "./continuation-chat-tag.mjs";
-import { checkpointSchema, cloudResponseRef, startWatchSchema, watchIdSchema, watchRecordSchema, observationSchema, continuationError } from "./continuation-contracts.mjs";
+import { checkpointSchema, cloudResponseRef, startWatchSchema, watchIdSchema, watchRecordSchema, observationSchema, continuationError, isAkraManagedObservation } from "./continuation-contracts.mjs";
 export const FAILURE_SAMPLE_MS = 10_000;
 export const MAX_ACTIVE_WATCHES = 4;
 export const OBSERVATION_MAX_AGE_MS = 25_000;
@@ -409,6 +409,8 @@ export class ContinuationStore {
             return "conversation_changed";
         if (w.expectedAccount && (!o.account || o.account.toLowerCase() !== w.expectedAccount.toLowerCase()))
             return "account_unconfirmed";
+        if (isAkraManagedObservation(o))
+            return "akra_managed_chat";
         if (o.phase === "stopped" && !continueStopped)
             return "stopped";
         const savedCloudOutcome = w.cloudHistory?.at(-1);

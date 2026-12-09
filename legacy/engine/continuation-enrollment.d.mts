@@ -65,7 +65,7 @@ export declare class ContinuationEnrollment {
         decisions: {
             chatUrl: string;
             turnId: string | null;
-            reason: "stopped" | "paused" | "registered" | "already_registered" | "completed" | "no_tunnel_mention" | "continuation_turn" | "page_not_ready" | "watch_capacity";
+            reason: "stopped" | "paused" | "registered" | "already_registered" | "completed" | "no_tunnel_mention" | "continuation_turn" | "akra_managed_chat" | "page_not_ready" | "watch_capacity";
             checkedAt: number;
             watchId?: string | undefined;
         }[];
@@ -135,7 +135,7 @@ export declare class ContinuationEnrollment {
         decisions: {
             chatUrl: string;
             turnId: string | null;
-            reason: "stopped" | "paused" | "registered" | "already_registered" | "completed" | "no_tunnel_mention" | "continuation_turn" | "page_not_ready" | "watch_capacity";
+            reason: "stopped" | "paused" | "registered" | "already_registered" | "completed" | "no_tunnel_mention" | "continuation_turn" | "akra_managed_chat" | "page_not_ready" | "watch_capacity";
             checkedAt: number;
             watchId?: string | undefined;
         }[];
@@ -173,7 +173,7 @@ export declare class ContinuationEnrollment {
     consider(store: ContinuationStore, value: Observation): Promise<{
         chatUrl: string;
         turnId: string | null;
-        reason: "stopped" | "paused" | "registered" | "already_registered" | "completed" | "no_tunnel_mention" | "continuation_turn" | "page_not_ready" | "watch_capacity";
+        reason: "stopped" | "paused" | "registered" | "already_registered" | "completed" | "no_tunnel_mention" | "continuation_turn" | "akra_managed_chat" | "page_not_ready" | "watch_capacity";
         checkedAt: number;
         watchId?: string | undefined;
     } | null>;

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createContinuationHost } from "../legacy/index.mjs";
-import { ContinuationStore, checkContinuation, startWatchSchema } from "../legacy/engine/index.mjs";
+import { ContinuationEnrollment, ContinuationStore, checkContinuation, startWatchSchema } from "../legacy/engine/index.mjs";
 
 const chatUrl = "https://chatgpt.com/c/00000000-0000-4000-8000-000000000001";
 const failure = extra => ({ chatUrl, turnId: "synthetic-turn", phase: "failed", composerEmpty: true, attachments: false, account: null, reason: "failed", ...extra });
@@ -46,6 +46,33 @@ test("shared runner leaves changed targets and drafts unsent", async t => {
     await checkContinuation(store, browser, watch.id);
     assert.equal(sends, 0);
   }
+});
+
+test("shared engine blocks enrollment and previously enrolled sends for Akra-owned chats", async t => {
+  const home = await temporary(t);
+  let now = 100_000;
+  let sends = 0;
+  const store = new ContinuationStore(home, () => now);
+  await store.load();
+  const enrollment = new ContinuationEnrollment(home, () => now);
+  await enrollment.load();
+  await enrollment.configure({ enabled: true, plugins: [{ name: "fixture", appId: "asdk_app_fixture" }] });
+  const managed = failure({ reason: "akra_managed_chat", latestUserText: "ordinary follow-up", tunnelUsed: true });
+  assert.equal((await enrollment.consider(store, managed)).reason, "akra_managed_chat");
+  assert.equal(store.list().length, 0);
+  const reloaded = new ContinuationEnrollment(home, () => now);
+  await reloaded.load();
+  assert.equal(reloaded.status().decisions[0].reason, "akra_managed_chat");
+
+  const watch = await store.start(input());
+  await store.observe(watch.id, failure());
+  now += 10_000;
+  const samples = [failure(), managed];
+  const browser = { observe: async () => samples.shift(), send: async () => { sends++; } };
+  assert.equal((await checkContinuation(store, browser, watch.id)).reason, "akra_managed_chat");
+  await assert.rejects(store.claim(watch.id, "widget"), /akra_managed_chat/i);
+  assert.equal(sends, 0);
+  assert.equal(store.status(watch.id).attempts.length, 0);
 });
 
 async function request(home, action, args = {}) {
