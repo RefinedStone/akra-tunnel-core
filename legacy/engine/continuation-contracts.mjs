@@ -52,6 +52,10 @@ const storedCloudOutcomeSchema = browserObservationEventSchema.extend({
 export function cloudResponseRef(watchId, responseId) {
     return createHash("sha256").update(JSON.stringify([watchId, "response", responseId])).digest("hex").slice(0, 24);
 }
+export function isAkraManagedObservation(observation) {
+    return observation.reason === "akra_managed_chat" ||
+        /^\[akra-chat:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\](?:\r?\n|$)/i.test(observation.latestUserText ?? "");
+}
 export const observationSchema = z.object({
     chatUrl: z.string().url().max(2000), turnId: z.string().min(1).max(512).nullable(),
     phase: observationPhaseSchema,

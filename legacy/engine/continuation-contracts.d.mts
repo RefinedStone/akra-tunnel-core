@@ -8,6 +8,7 @@ export declare const continuationPluginSchema: z.ZodObject<{
 }, z.core.$strip>;
 export type ContinuationPlugin = z.infer<typeof continuationPluginSchema>;
 export declare const chatUrlSchema: z.ZodString;
+export declare function isAkraManagedObservation(observation: { reason: string; latestUserText?: string | undefined }): boolean;
 export declare const startWatchSchema: z.ZodObject<{
     chatUrl: z.ZodString;
     task: z.ZodString;

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import * as z from "zod/v4";
-import { chatUrlSchema, continuationPluginSchema, observationSchema } from "./continuation-contracts.mjs";
+import { chatUrlSchema, continuationPluginSchema, isAkraManagedObservation, observationSchema } from "./continuation-contracts.mjs";
 import { MAX_ACTIVE_WATCHES } from "./continuation-store.mjs";
 import { CHAT_TAG_PATTERN } from "./continuation-chat-tag.mjs";
 export const enrollmentPolicySchema = z.object({
@@ -15,7 +15,7 @@ export const enrollmentPolicySchema = z.object({
 });
 const decisionSchema = z.object({
     chatUrl: chatUrlSchema, turnId: z.string().max(512).nullable(),
-    reason: z.enum(["registered", "already_registered", "paused", "stopped", "completed", "no_tunnel_mention", "continuation_turn", "page_not_ready", "watch_capacity"]),
+    reason: z.enum(["registered", "already_registered", "paused", "stopped", "completed", "no_tunnel_mention", "continuation_turn", "akra_managed_chat", "page_not_ready", "watch_capacity"]),
     watchId: z.string().regex(/^[a-f0-9]{32}$/).optional(), checkedAt: z.number().int().nonnegative(),
 });
 export const DISCOVERY_TIMING = { navigationMs: 60_000, sidebarMs: 10 * 60_000, revisitMs: 30 * 60_000, rateLimitMs: 15 * 60_000, hintRevisitMs: 5 * 60_000 };
@@ -266,7 +266,9 @@ export class ContinuationEnrollment {
             const live = existing.find(w => !w.stopped && w.checkpoint.stage !== "complete");
             const mentioned = (observation.plugins ?? []).some(p => policy.plugins.some(allowed => allowed.appId === p.appId));
             let reason, watchId;
-            if (live) {
+            if (isAkraManagedObservation(observation))
+                reason = "akra_managed_chat";
+            else if (live) {
                 reason = live.enabled ? "already_registered" : "paused";
                 watchId = live.id;
             }

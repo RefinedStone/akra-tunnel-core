@@ -12,6 +12,11 @@ export function continuationDom({ expectedUrl, action = "observe", expectedTurnI
   const usersSelector = '[data-message-author-role="user"],[data-chatgpt-search-unit-key$=":user"],[data-user-message-bubble]';
   const users = [...document.querySelectorAll(usersSelector)].filter(el => !el.parentElement?.closest(usersSelector));
   const last = users.at(-1);
+  // Check rendered line boundaries before flattening text for the legacy watch.
+  const managedByAkra = users.some(user =>
+    /^\[akra-chat:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\](?:\r?\n|$)/i
+      .test((user.innerText ?? user.textContent ?? "").trimStart()));
+  if (managedByAkra && action !== "observe") return { error: "AKRA_MANAGED_CHAT" };
   const owner = last?.closest('[data-message-id],[data-chatgpt-search-message-ids],[data-chatgpt-search-unit-key]');
   const candidateId = owner?.getAttribute("data-message-id") || owner?.getAttribute("data-chatgpt-search-message-ids") || owner?.getAttribute("data-chatgpt-search-unit-key") || null;
   const turnId = candidateId && candidateId.length <= 512 ? candidateId : null;
@@ -90,7 +95,10 @@ export function continuationDom({ expectedUrl, action = "observe", expectedTurnI
   const observation = { chatUrl: safeUrl, turnId, phase, composerEmpty: !!composer && !composerText && !selectedPlugins.length, attachments, account,
     reason: phase === "unknown" && busy && failure ? "failure_with_running_control" : phase === "disconnected" && sendTimeout ? "send_timeout" : phase, latestUserText: normalize(last?.textContent).slice(0, 12000), assistantProgress: final || assistant.some(el => normalize(el.textContent).length > 20) || tailControls.some(el => !composerRegion?.contains(el) && /^(생각 중|Thinking|Working)$/i.test(label(el))),
     runningControl: busy, progressKey: (progressHash >>> 0).toString(16), plugins: observedPlugins.slice(0, 8) };
-  if (action === "observe") return renderedResponseId ? { ...observation, renderedResponseId } : observation;
+  if (action === "observe") {
+    if (managedByAkra) observation.reason = "akra_managed_chat";
+    return renderedResponseId ? { ...observation, renderedResponseId } : observation;
+  }
   if (action === "retry_load") {
     if (phase !== "load_failed" || (expectedAccount && account?.toLowerCase() !== expectedAccount.toLowerCase())) return { error: "TARGET_NOT_READY" };
     pageRetry[0].click(); return { clicked: true };

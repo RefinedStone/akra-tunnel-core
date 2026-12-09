@@ -28,3 +28,21 @@ test("legacy PagePort fixture reports every observation phase without Electron",
   assert.equal(dom.window.eval("(" + continuationDom.toString() + ")")({ expectedUrl: url }).phase, "load_failed");
   dom.window.close();
 });
+
+test("legacy PagePort keeps Akra's first-line ownership across later user messages", () => {
+  const owned = '<article data-message-author-role="user">[akra-chat:00000000-0000-4000-8000-000000000001]\n\nSynthetic request</article>';
+  const dom = new JSDOM(owned + user + "<button>Thought failed</button>" + composer, { url, runScripts: "outside-only" });
+  try {
+    dom.window.HTMLElement.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, width: 100, height: 20 });
+    const run = dom.window.eval("(" + continuationDom.toString() + ")");
+    assert.equal(run({ expectedUrl: url }).reason, "akra_managed_chat");
+    assert.deepEqual(JSON.parse(JSON.stringify(run({
+      expectedUrl: url, expectedTurnId: "synthetic-turn", action: "focus",
+    }))), { error: "AKRA_MANAGED_CHAT" });
+    dom.window.document.querySelector("article").textContent =
+      "[akra-chat:00000000-0000-4000-8000-000000000001] quoted inline";
+    assert.equal(run({ expectedUrl: url }).reason, "failed");
+  } finally {
+    dom.window.close();
+  }
+});
