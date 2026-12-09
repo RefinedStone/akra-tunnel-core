@@ -39,6 +39,7 @@
     "chat.mjs",
     "chat-attachments.mjs",
     "chat-dom.mjs",
+    "chat-home-migration.mjs",
     "chat-picker.mjs",
     "host-lease.mjs",
     "tunnel.d.ts",
