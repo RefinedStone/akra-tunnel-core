@@ -24,6 +24,19 @@ export interface HostLease {
 
 export function acquireHostLease(home: string): Promise<HostLease | null>;
 
+export type ChatHomeSelection =
+  | { state: "busy"; blockedBy: "source" | "destination" }
+  | { state: "shared"; home: string; lease: HostLease; reason: "unfinished_work" | "destination_busy"; incompleteStages: string[] }
+  | { state: "migrated"; home: string; lease: HostLease; incompleteStages: string[] };
+
+/** Select the chat home before creating a driver. Release the lease on shutdown. */
+export function selectChatHome(options: {
+  sourceHome: string;
+  destinationHome: string;
+  /** Same-volume rename without replacement. On Windows it must use a native write-through move. */
+  renameNoReplace(from: string, to: string): Promise<void>;
+}): Promise<ChatHomeSelection>;
+
 export type ChatSession =
   | { mode: "new" | "temporary" }
   | { mode: "continue"; chatUrl: string };

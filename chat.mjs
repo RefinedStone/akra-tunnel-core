@@ -10,6 +10,7 @@ import { continuationDom } from "./legacy/continuation-dom.mjs";
 import { selectPlugins } from "./legacy/continuation-input.mjs";
 
 export { acquireHostLease } from "./host-lease.mjs";
+export { selectChatHome } from "./chat-home-migration.mjs";
 
 const origin = "https://chatgpt.com";
 const conversationUrl = value => typeof value === "string" && /^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
@@ -325,6 +326,7 @@ export class ChatSessionService {
         } else record.phase = "load_failed";
       }
       if (attached && record.delivery === "not_sent") await this.#detach(page, attachments, startUrl).catch(() => {});
+      record.submissionFinished = true;
       await save(record);
       return publicObservation(record);
     });
