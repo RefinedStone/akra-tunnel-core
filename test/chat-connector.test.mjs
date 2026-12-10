@@ -336,7 +336,7 @@ test("trusted click recheck preserves a composer edit after the initial confirma
   } });
   const result = await f.service.submit({ ...request, connector });
   assert.deepEqual(f.state.mouse, ["mouseMoved"]);
-  assert.equal(result.delivery, "send_uncertain");
+  assert.equal(result.delivery, "not_sent");
   assert.equal(f.state.sends, 0);
   assert.ok(f.composer.textContent.endsWith(" user edit"));
   await f.service.submit({ ...request, connector });
