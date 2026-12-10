@@ -72,6 +72,21 @@ async function fixture(t, { mode = "new", blocker, loseReply = false, navigateAf
       copy.setAttribute("data-testid", "copy-turn-action-button");
       document.querySelector("main").append(response, copy);
     },
+    finishRail({ matchingTitle = true, extraTurn = false, ownCopy = true } = {}) {
+      const { document } = dom.window;
+      document.querySelector('[data-testid="stop-button"]')?.remove();
+      const main = document.querySelector("main");
+      const requestText = main.textContent;
+      main.innerHTML = `<header data-app-shell-titlebar="true"><div class="text-conversation-title"></div></header>
+        <div data-rail-chat-transcript="true"><div data-virtualized-turn><div data-turn-key="current">
+          <div data-chatgpt-assistant-response data-content-search-unit-key="current:assistant" data-final-response>
+            <div data-markdown-text-style="assistant-message">current answer</div>
+          </div>
+          <div class="turn-action-controls">${ownCopy ? '<button aria-label="Copy">Copy</button>' : ''}</div>
+        </div></div>${extraTurn ? '<div data-virtualized-turn><div data-turn-key="earlier"><p>another turn</p></div></div>' : ''}</div>`;
+      main.querySelector(".text-conversation-title").textContent = matchingTitle ? "Tunnel " + requestText : "different request";
+      if (!ownCopy) main.insertAdjacentHTML("beforeend", '<div class="turn-action-controls"><button aria-label="Copy">Copy</button></div>');
+    },
     async restart() { await lease.release(); lease = await acquireHostLease(home); assert(lease); return create(); },
   };
 }
@@ -108,6 +123,39 @@ for (const [mode, url] of [["new", temporaryConversation], ["temporary", tempora
     f.finish();
     assert.equal((await f.service.observe(request.requestId)).phase, "blocked");
     assert.equal(await f.service.readResult(request.requestId), null);
+    assert.equal(f.clicks, 1);
+  });
+}
+
+test("an acknowledged temporary rail turn reads its finished answer without a user bubble", async t => {
+  const f = await fixture(t, { mode: "temporary" });
+  const job = { ...request, session: f.session };
+  assert.equal((await f.service.submit(job)).delivery, "host_acknowledged");
+  f.finishRail();
+  const observed = await f.service.observe(job.requestId);
+  assert.equal(observed.phase, "complete");
+  assert.equal(observed.delivery, "progress_observed");
+  assert.equal(observed.chatUrl, undefined);
+  assert.equal(await f.service.readResult(job.requestId), "current answer");
+  assert.equal((await f.service.submit(job)).phase, "complete");
+  assert.deepEqual(f.loads, ["https://chatgpt.com/?temporary-chat=true"]);
+  assert.equal(f.clicks, 1);
+});
+
+for (const [name, options, rail] of [
+  ["different request title", { mode: "temporary" }, { matchingTitle: false }],
+  ["second rail turn", { mode: "temporary" }, { extraTurn: true }],
+  ["copy button outside the turn", { mode: "temporary" }, { ownCopy: false }],
+  ["normal conversation", { mode: "new" }, {}],
+  ["uncertain send", { mode: "temporary", loseReply: true }, {}],
+]) {
+  test("the rail answer stays unknown when observing: " + name, async t => {
+    const f = await fixture(t, options);
+    const job = { ...request, session: f.session };
+    await f.service.submit(job);
+    f.finishRail(rail);
+    assert.equal((await f.service.observe(job.requestId)).phase, "unknown");
+    assert.equal(await f.service.readResult(job.requestId), null);
     assert.equal(f.clicks, 1);
   });
 }

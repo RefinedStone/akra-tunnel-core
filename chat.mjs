@@ -653,7 +653,8 @@ export class ChatSessionService {
     const temporaryConversation = record.mode === "temporary" && url.endsWith(temporaryQuery)
       && conversationUrl(url.slice(0, -temporaryQuery.length));
     if (url !== origin + "/" && url !== temporaryStartUrl && !conversationUrl(url) && !temporaryConversation) return { phase: "blocked" };
-    return this.#dom(page, record, { action: "observe", expectedUrl: url });
+    const temporaryRail = temporaryConversation && record.delivery === "host_acknowledged" && record.sendAttempts === 1;
+    return this.#dom(page, record, { action: "observe", expectedUrl: url, ...(temporaryRail && { temporaryRail }) });
   }
 
   // Complete only when a second look after the settle time shows the same finished answer.

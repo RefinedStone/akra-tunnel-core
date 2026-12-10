@@ -1,5 +1,5 @@
 // Runs in the renderer. Keep it self-contained for PagePort serialization.
-export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, cardId, choice, files = [] }) {
+export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, cardId, choice, files = [], temporaryRail }) {
   if (location.origin !== "https://chatgpt.com") return { phase: "blocked" };
   if (expectedUrl && location.href !== expectedUrl) return { phase: "unknown" };
   const normalize = text => String(text ?? "").replace(/\s+/g, " ").trim();
@@ -30,6 +30,7 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   const searchUnit = '[data-content-search-unit-key]';
   const powerReply = `${searchUnit}:has(> [data-conversation-role="assistant"])`;
   const assistant = `[data-message-author-role="assistant"],[data-chatgpt-search-unit-key$=":assistant"],${powerReply}`;
+  const turnBoundary = '[data-turn-key],[data-testid^="conversation-turn-"]';
   const turns = [...document.querySelectorAll(user)].filter(node => visible(node) && !node.parentElement?.closest(user));
   const after = (anchor, node) => !!(anchor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) && !anchor.contains(node);
   // The "Continue in ChatGPT Work" card: after the last user turn, exactly two buttons, Stay with a
@@ -72,8 +73,23 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   const matched = matches.at(-1);
   const last = turns.at(-1);
   const belongs = node => !!matched && after(matched, node) && (matched === last || !after(turns[turns.indexOf(matched) + 1], node));
+
+  // The temporary rail can hide the user bubble and keep the sent marker in its title.
+  // Only its one visible turn and its own finished-answer controls can corroborate that title.
+  const railReply = (() => {
+    if (action !== "observe" || !temporaryRail || !marker || turns.length) return;
+    const titles = [...document.querySelectorAll('header[data-app-shell-titlebar="true"] .text-conversation-title')].filter(shown);
+    if (titles.length !== 1 || !titles[0].textContent.includes(marker)) return;
+    const rails = document.querySelectorAll('[data-rail-chat-transcript="true"]');
+    if (rails.length !== 1) return;
+    const railTurns = [...rails[0].querySelectorAll('[data-virtualized-turn] [data-turn-key]')].filter(shown);
+    if (railTurns.length !== 1) return;
+    const replies = [...railTurns[0].querySelectorAll('[data-chatgpt-assistant-response][data-content-search-unit-key$=":assistant"][data-final-response]')]
+      .filter(node => shown(node) && node.closest(turnBoundary) === railTurns[0]);
+    return replies.length === 1 ? replies[0] : undefined;
+  })();
   const responses = [...document.querySelectorAll(assistant)].filter(node => visible(node) && belongs(node) && !node.parentElement?.closest(assistant));
-  const response = responses.at(-1);
+  const response = responses.at(-1) ?? railReply;
   // innerText keeps screen-reader-only nodes, such as the per-turn "ChatGPT said:" heading. They are
   // drawn clipped to 1px or carry sr-only; the answer is read around them, never by their wording.
   // Undrawn nodes are skipped too, because innerText of an undrawn child returns all of its text.
@@ -82,7 +98,7 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
     return node.classList.contains("sr-only") || style.display === "none" || style.visibility === "hidden"
       || style.position === "absolute" && style.overflow === "hidden" && parseFloat(style.width) <= 1 && parseFloat(style.height) <= 1;
   };
-  const power = response?.matches(powerReply);
+  const power = !!railReply || response?.matches(powerReply);
   // In this layout the assistant role is on a clipped heading. Read the answer
   // owned by its search unit and leave nested tool search units alone.
   const source = power ? [...response.querySelectorAll(powerText)].findLast(node =>
@@ -108,7 +124,6 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   const stops = controls.filter(node => enabled(node) && (node.getAttribute("data-testid") === "stop-button" || !!node.querySelector(stopGlyph)
     || /^(stop (generating|response)|응답 중지|응답 생성 중지)$/i.test(label(node))));
   // A copy action after the bound answer marks it finished, in any language. The labels stay a fallback.
-  const turnBoundary = '[data-turn-key],[data-testid^="conversation-turn-"]';
   const turn = response?.closest(turnBoundary);
   const copies = [...document.querySelectorAll('button[data-testid="copy-turn-action-button"]')]
     .filter(node => !!response && visible(node) && enabled(node) && (response.contains(node) || after(response, node)) && belongs(node)
@@ -119,7 +134,7 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
     ? !!source && !!turn && controls.some(node => {
       const unit = node.closest(searchUnit);
       return node.matches('button') && node.closest('.turn-action-controls') && (!unit || unit === response)
-        && node.closest(turnBoundary) === turn && belongs(node) && after(source, node)
+        && node.closest(turnBoundary) === turn && (railReply || belongs(node)) && after(source, node)
         && !node.closest(`${user},${answerBody}`) && shown(node) && enabled(node)
         && (node.getAttribute("data-testid") === "copy-turn-action-button" || /^(copy|복사|复制|複製)$/i.test(label(node)));
     })
@@ -185,6 +200,9 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   if (gate) {
     if (phase !== "complete") phase = gate.phase;
     issue = gate.reason;
+  }
+  if (railReply && phase === "unknown" && !gate && !stops.length && completion && result) {
+    return { phase: "complete", markerObserved: true, markerCount: 1, assistantProgress: true, result };
   }
   // The card follows the last user turn, so only that turn's request may click Stay.
   if (action === "observe") return {
