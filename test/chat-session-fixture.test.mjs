@@ -9,6 +9,7 @@ import { chatDom } from "../chat-dom.mjs";
 
 const conversation = "https://chatgpt.com/c/00000000-0000-4000-8000-000000000001";
 const otherConversation = "https://chatgpt.com/c/00000000-0000-4000-8000-000000000002";
+const temporaryConversation = conversation + "?temporary-chat=true";
 const composerHtml = '<form><div id="prompt-textarea" contenteditable="true"></div><button type="button" data-testid="send-button">Send</button></form>';
 const request = { requestId: "fixture-job", session: { mode: "new" }, instruction: "synthetic instruction", maxResumes: 1 };
 
@@ -35,7 +36,7 @@ async function fixture(t, { mode = "new", blocker, loseReply = false, navigateAf
       stop.setAttribute("data-testid", "stop-button");
       stop.textContent = "Stop";
       document.querySelector("form").append(stop);
-      if (mode !== "temporary") dom.reconfigure({ url: conversation });
+      dom.reconfigure({ url: mode === "temporary" ? temporaryConversation : conversation });
     });
   }
   const page = {
@@ -59,6 +60,7 @@ async function fixture(t, { mode = "new", blocker, loseReply = false, navigateAf
   return {
     service, session, loads, page,
     get clicks() { return clicks; }, get insertions() { return insertions; },
+    navigate(url) { dom.reconfigure({ url }); },
     finish(text = "current answer") {
       const { document } = dom.window;
       document.querySelector('[data-testid="stop-button"]')?.remove();
@@ -90,9 +92,23 @@ for (const mode of ["new", "temporary", "continue"]) {
     assert.equal(await f.service.readResult(job.requestId), "current answer");
     const restarted = await f.restart();
     assert.equal(await restarted.readResult(job.requestId), "current answer");
-    assert.equal((await restarted.submit(job)).phase, "complete");
+    const saved = await restarted.submit(job);
+    assert.equal(saved.phase, "complete");
+    if (mode === "temporary") assert.equal(saved.chatUrl, undefined);
     assert.equal(f.clicks, 1);
     assert.deepEqual(f.loads, [mode === "new" ? "https://chatgpt.com/" : mode === "temporary" ? "https://chatgpt.com/?temporary-chat=true" : conversation]);
+  });
+}
+
+for (const [mode, url] of [["new", temporaryConversation], ["temporary", temporaryConversation + "&other=true"]]) {
+  test(mode + " conversation blocks observation on an unexpected query", async t => {
+    const f = await fixture(t, { mode });
+    assert.equal((await f.service.submit({ ...request, session: f.session })).delivery, "host_acknowledged");
+    f.navigate(url);
+    f.finish();
+    assert.equal((await f.service.observe(request.requestId)).phase, "blocked");
+    assert.equal(await f.service.readResult(request.requestId), null);
+    assert.equal(f.clicks, 1);
   });
 }
 
