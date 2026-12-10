@@ -1,5 +1,12 @@
 export const TUNNEL_RUNTIME_SCHEMA_VERSION: 24;
 
+type Environment = Readonly<Record<string, string | undefined>>;
+
+export function resolveTunnelHome(env?: Environment, userHome?: string): string;
+
+/** The value to pass as TUNNEL_CLIENT_STATE_DIR, or undefined to use the client's default. */
+export function tunnelClientStateOverride(home: string, env?: Environment, userHome?: string): string | undefined;
+
 export function installedCoreContractSha256(runtimeRoot: string): Promise<string>;
 
 export interface TunnelRuntimeStatusOptions {
