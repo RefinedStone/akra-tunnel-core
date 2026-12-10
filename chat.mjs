@@ -45,6 +45,7 @@ const ATTACH_POLL_MS = 250;
 const DETACH_MS = 30_000;
 const DETACH_CLEAR_READS = 3;
 const samePoint = (a, b) => !!a && !!b && a.x === b.x && a.y === b.y;
+const interruptedDelivery = record => record.sendAttempts === 0 ? "not_sent" : "send_uncertain";
 // Card text goes only to the caller that observes it; the job file keeps the card id.
 const withApproval = (observation, live) => live?.approval && observation.phase === "blocked" && observation.reason === "approval" ? { ...observation, approval: live.approval } : observation;
 const systemClock = { now: () => Date.now(), sleep: ms => delay(ms) };
@@ -289,11 +290,7 @@ export class ChatSessionService {
               if (confirmed.reason) record.reason = confirmed.reason;
               this.#noteLimit(confirmed);
             } else {
-              this.#assertActive(page);
-              // Journal the single authorized dispatch before any CDP mouse event.
-              record.sendAttempts = 1;
-              await save(record);
-              await this.#clickOnce(page, record, args, confirmed.point);
+              await this.#clickOnce(page, record, args, confirmed.point, save);
               record.delivery = await this.#accepted(page, record) ? "host_acknowledged" : "send_uncertain";
             }
           }
@@ -317,7 +314,7 @@ export class ChatSessionService {
           }
         }
       } catch (error) {
-        if (record.delivery === "sending") record.delivery = "send_uncertain";
+        if (record.delivery === "sending") record.delivery = interruptedDelivery(record);
         else if (error?.chatObservation) {
           record.phase = error.chatObservation.phase ?? "unknown";
           record.reason = error.chatObservation.reason;
@@ -397,9 +394,9 @@ export class ChatSessionService {
   }
 
   // One trusted click (oracle, MIT). It is never repeated, whatever follows.
-  async #clickOnce(page, record, args, { x, y }) {
+  async #clickOnce(page, record, args, { x, y }, save) {
     const cdp = page.cdp;
-    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+    const verifyTarget = async () => {
       this.#assertActive(page);
       if (await page.url() !== args.expectedUrl) throw new Error("CHAT_TARGET_CHANGED");
       this.#assertActive(page);
@@ -409,6 +406,22 @@ export class ChatSessionService {
       if (!current.point || current.point.x !== x || current.point.y !== y ||
           await page.url() !== args.expectedUrl) throw new Error("CHAT_TARGET_CHANGED");
       this.#assertActive(page);
+    };
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+      await verifyTarget();
+      if (type === "mousePressed") {
+        // A hover can move the target but cannot send the draft. Journal the press before handing it to CDP.
+        record.sendAttempts = 1;
+        try {
+          await save(record);
+          // Persistence can give the renderer or operator time to change the target again.
+          await verifyTarget();
+          this.#assertActive(page);
+        } catch (error) {
+          record.sendAttempts = 0;
+          throw error;
+        }
+      } else this.#assertActive(page);
       await cdp.sendCommand("Input.dispatchMouseEvent", { type, x, y,
         ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }) });
     }
@@ -619,7 +632,8 @@ export class ChatSessionService {
 
   async #settleUncertain(record, save) {
     if (record.delivery === "sending") {
-      record.delivery = "send_uncertain";
+      record.delivery = interruptedDelivery(record);
+      if (record.delivery === "not_sent") record.submissionFinished = true;
       await save(record);
     }
     return record;

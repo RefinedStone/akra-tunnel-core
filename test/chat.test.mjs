@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -59,7 +59,7 @@ async function harness(t) {
     async sendCommand(method, params) {
     if (!attached) throw new Error("DETACHED");
     input.push([method, params.type]);
-    onInput(params.type);
+    await onInput(params.type);
     if (failInput && params.type === "mousePressed") throw new Error("RESPONSE_LOST");
   } };
   return { home, lease, make, clock, get clicks() { return clicks; }, loads, input, actions,
@@ -555,8 +555,9 @@ for (const trigger of ["mouseMoved", "mousePressed"]) {
       const f = await harness(t);
       f.useCdp();
       f.sample({ phase: "running", markerObserved: true });
-      f.onInput(type => {
+      f.onInput(async type => {
         if (type !== trigger) return;
+        assert.equal((await storedJob(f.home)).sendAttempts, trigger === "mouseMoved" ? 0 : 1);
         if (changed === "takeover") f.takeOver();
         else f.sample({ phase: "running", markerObserved: true }, "https://chatgpt.com/c/00000000-0000-4000-8000-000000000002");
       });
@@ -564,16 +565,56 @@ for (const trigger of ["mouseMoved", "mousePressed"]) {
       const result = await host.submit(request);
       const sent = trigger === "mouseMoved" ? ["mouseMoved"] : ["mouseMoved", "mousePressed"];
       assert.deepEqual(f.input.map(([, type]) => type), sent);
-      assert.equal(result.delivery, "send_uncertain");
+      const delivery = trigger === "mouseMoved" ? "not_sent" : "send_uncertain";
+      assert.equal(result.delivery, delivery);
       await f.lease.release();
       const lease = await acquireHostLease(f.home);
       const restarted = f.make(lease);
-      assert.equal((await restarted.submit(request)).delivery, "send_uncertain");
+      assert.equal((await restarted.submit(request)).delivery, delivery);
       assert.deepEqual(f.input.map(([, type]) => type), sent);
       await lease.release();
     });
   }
 }
+
+test("a target change during persistence stops the press and clears the unused send attempt", async t => {
+  const f = await harness(t);
+  f.useCdp();
+  f.reply("confirm", async () => {
+    const { sendAttempts } = await storedJob(f.home);
+    return sendAttempts === 0 ? { point: { x: 25, y: 35 } } : { point: { x: 50, y: 35 } };
+  });
+  const host = f.make(f.lease);
+  assert.equal((await host.submit(request)).delivery, "not_sent");
+  assert.deepEqual(f.input.map(([, type]) => type), ["mouseMoved"]);
+  assert.equal((await storedJob(f.home)).sendAttempts, 0);
+  assert.equal((await host.submit(request)).delivery, "not_sent");
+  assert.equal(f.presses(), 0);
+  await f.lease.release();
+});
+
+test("a host restart before the mouse press keeps the request reserved without claiming a possible send", async t => {
+  const f = await harness(t);
+  f.useCdp();
+  const directory = path.join(f.home, "chat-jobs-v1");
+  let file, interrupted;
+  f.onInput(async type => {
+    if (type === "mouseMoved") {
+      file = path.join(directory, (await readdir(directory)).find(name => name.endsWith(".json")));
+      interrupted = await readFile(file, "utf8");
+      f.takeOver();
+    }
+  });
+  await f.make(f.lease).submit(request);
+  await f.lease.release();
+  assert.equal(JSON.parse(interrupted).delivery, "sending");
+  await writeFile(file, interrupted);
+  const lease = await acquireHostLease(f.home);
+  assert.equal((await f.make(lease).submit(request)).delivery, "not_sent");
+  assert.equal((await storedJob(f.home)).submissionFinished, true);
+  assert.equal(f.presses(), 0);
+  await lease.release();
+});
 
 test("G2 evidence journals a single send and a fresh lease observation, including duplicate markers", async t => {
   const f = await harness(t);
