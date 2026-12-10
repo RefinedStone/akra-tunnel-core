@@ -1,10 +1,44 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 export const TUNNEL_RUNTIME_SCHEMA_VERSION = 24;
 // These formats use top-level SHA-256 fields for the caller's declared artifacts.
 const readableSchemas = new Set([22, 23, 24]);
+
+function defaultTunnelHome(env, userHome) {
+  if (process.platform === "win32") return resolve(env.APPDATA?.trim() || userHome, "AkraTunnel");
+  if (process.platform === "darwin") return resolve(userHome, "Library", "Application Support", "AkraTunnel");
+  return resolve(env.XDG_CONFIG_HOME?.trim() || join(userHome, ".config"), "akra-tunnel");
+}
+
+/** Resolve the Tunnel settings home consistently for Desktop and Launcher. */
+export function resolveTunnelHome(env = process.env, userHome = homedir()) {
+  const override = env.AKRA_TUNNEL_HOME?.trim();
+  return override ? resolve(override) : defaultTunnelHome(env, userHome);
+}
+
+function canonicalHome(home) {
+  try {
+    return realpathSync.native(home);
+  } catch (error) {
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+    return resolve(home);
+  }
+}
+
+/** Keep the default home's existing aliases. Give each other home its own alias registry. */
+export function resolveTunnelClientState(home, env = process.env, userHome = homedir()) {
+  const selected = canonicalHome(home);
+  const defaultHome = canonicalHome(defaultTunnelHome(env, userHome));
+  const sameHome = process.platform === "win32"
+    ? selected.toLowerCase() === defaultHome.toLowerCase() : selected === defaultHome;
+  return sameHome
+    ? { isolated: false, directory: env.TUNNEL_CLIENT_STATE_DIR?.trim() || undefined }
+    : { isolated: true, directory: join(selected, "client-state") };
+}
 
 /** Read the agent's own package. Node's ancestor lookup is unsuitable for an installation check. */
 export async function installedCoreContractSha256(runtimeRoot) {

@@ -1,10 +1,30 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { installedCoreContractSha256, TUNNEL_RUNTIME_SCHEMA_VERSION, TunnelRuntimeService } from "akra-tunnel-core/tunnel";
+import {
+  installedCoreContractSha256, resolveTunnelClientState, resolveTunnelHome, TUNNEL_RUNTIME_SCHEMA_VERSION, TunnelRuntimeService,
+} from "akra-tunnel-core/tunnel";
+
+test("keep the default alias registry and isolate each explicitly selected Tunnel home", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "akra-tunnel-state-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const defaultHome = resolveTunnelHome({}, root);
+  await mkdir(defaultHome, { recursive: true });
+  const alias = join(root, "same-home");
+  await symlink(defaultHome, alias, process.platform === "win32" ? "junction" : "dir");
+  const first = join(await realpath(root), "first");
+  const second = join(await realpath(root), "second");
+  const existing = join(root, "existing");
+  const env = { AKRA_TUNNEL_HOME: alias, TUNNEL_CLIENT_STATE_DIR: existing };
+  assert.equal(resolveTunnelHome(env, root), alias);
+  assert.deepEqual(resolveTunnelClientState(defaultHome, {}, root), { isolated: false, directory: undefined });
+  assert.deepEqual(resolveTunnelClientState(alias, env, root), { isolated: false, directory: existing });
+  assert.deepEqual(resolveTunnelClientState(first, env, root), { isolated: true, directory: join(first, "client-state") });
+  assert.deepEqual(resolveTunnelClientState(second, env, root), { isolated: true, directory: join(second, "client-state") });
+});
 
 test("reads the manifest and verifies declared artifacts without executing them", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "akra-runtime-status-"));
