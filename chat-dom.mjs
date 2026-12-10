@@ -324,6 +324,7 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
       lines.push(read(child.childNodes));
       inlineStart = index + 1;
     }
+    if (!lines.length) return read(content.childNodes);
     if (inlineStart < children.length) lines.push(read(children.slice(inlineStart)));
     return lines.join("\n");
   };
