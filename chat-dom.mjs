@@ -306,16 +306,26 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
     return true;
   };
   // Exact text: paragraphs separate lines; a paragraph's last br is its placeholder.
-  const read = node => [...node.childNodes].map((child, index, all) => child.nodeType === Node.TEXT_NODE ? child.data
-    : child.nodeName === "BR" ? (index === all.length - 1 ? "" : "\n") : child.nodeType === Node.ELEMENT_NODE ? read(child) : "").join("");
+  const read = children => [...children].map((child, index, all) => child.nodeType === Node.TEXT_NODE ? child.data
+    : child.nodeName === "BR" ? (index === all.length - 1 ? "" : "\n")
+    : child.nodeType === Node.ELEMENT_NODE ? read(child.childNodes) : "").join("");
   const exact = () => {
     if (composer.value !== undefined) return composer.value;
     const content = chip ? draftRange()?.cloneContents() : composer;
     if (!content) return null;
     // Native editing can leave empty text nodes between paragraphs. They are not extra lines.
     const children = [...content.childNodes].filter(node => node.nodeType !== Node.TEXT_NODE || node.data !== "");
-    return children.every(node => ["P", "DIV"].includes(node.nodeName))
-      ? children.map(read).join("\n") : read(content);
+    // Chromium can leave the first line unwrapped and use divs for subsequent lines.
+    const lines = [];
+    let inlineStart = 0;
+    for (const [index, child] of children.entries()) {
+      if (child.nodeName !== "P" && child.nodeName !== "DIV") continue;
+      if (inlineStart < index) lines.push(read(children.slice(inlineStart, index)));
+      lines.push(read(child.childNodes));
+      inlineStart = index + 1;
+    }
+    if (inlineStart < children.length) lines.push(read(children.slice(inlineStart)));
+    return lines.join("\n");
   };
   const preparedText = chip ? "\n" + draft : draft;
   // Removes only this job's own unchanged draft.

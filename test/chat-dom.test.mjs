@@ -262,6 +262,22 @@ test("prepare inserts Markdown, lines, emoji and long text unchanged and returns
   assert.deepEqual([textarea.result, textarea.left], [{ point: { x: 25, y: 35 } }, `${marker}\n\n# x\n`]);
 });
 
+test("confirm preserves the blank line after a native contenteditable text node", () => {
+  const temporary = home + "?temporary-chat=true";
+  const draft = marker + "\n\nfixture";
+  const confirm = html => run(composer.replace("></div>", ">" + html + "</div>"),
+    { action: "confirm", draft, bootstrap: true }, temporary, '[data-testid="send-button"]');
+  assert.deepEqual(confirm(marker + "<div><br></div><div>fixture</div>"), { point: { x: 5, y: 5 } });
+  for (const edited of [
+    marker + "<div>fixture</div>",
+    marker + "<div><br></div><div>edited fixture</div>",
+  ]) {
+    const refused = confirm(edited);
+    assert.equal(refused.clicked, false);
+    assert.equal(refused.diagnostic.check, "draft_mismatch");
+  }
+});
+
 test("a rewritten draft is cleared and never sent", () => {
   for (const draft of [`${marker}\n\n# Title`, `${marker}\n\nuse \`code\``]) {
     const prepared = prepare(draft, { shortcuts: true });
