@@ -36,6 +36,39 @@ test("completion is structural: a copy action after the answer, in any language,
   assert.equal(observe(`<main>${user}${answer("part")}</main><button data-testid="stop-button">x</button>`).phase, "running");
 });
 
+const powerAnswer = body => `<div data-content-search-unit-key="answer"><h4 data-conversation-role="assistant" class="sr-only">Heading</h4>${body}</div>`;
+const powerText = text => `<div data-markdown-text-style="assistant-message">${text}</div>`;
+const powerToolbar = name => `<div class="turn-action-controls"><button aria-label="${name}">action</button></div>`;
+const powerTurn = body => `<div data-turn-key="turn"><div data-user-message-bubble>${marker}</div>${body}</div>`;
+
+test("the assistant search unit and its localized toolbar identify a completed Power answer", () => {
+  const nestedTool = `<div data-content-search-unit-key="tool">${powerText("nested tool output")}</div>`;
+  const response = powerAnswer(powerText("final reply") + nestedTool);
+  for (const label of ["Copy", "复制", "복사"]) {
+    const done = observe(powerTurn(powerToolbar(label) + response + powerToolbar(label)) + composer);
+    assert.deepEqual([done.phase, done.markerCount, done.result], ["complete", 1, "final reply"]);
+  }
+  assert.equal(observe(powerTurn(response + powerToolbar("Copy")) + stopGlyph + composer).phase, "running");
+});
+
+test("a Power turn needs its own answer body and a visible completion control after it", () => {
+  const response = powerAnswer(powerText("part"));
+  const cases = [
+    powerTurn(powerToolbar("Copy") + response),
+    powerTurn(response) + `<div data-turn-key="other">${powerToolbar("Copy")}</div>`,
+    powerTurn(powerAnswer(powerText("part") + `<div data-content-search-unit-key="tool">${powerToolbar("Copy")}</div>`)),
+    powerTurn(powerAnswer(powerText(`part${powerToolbar("Copy")}`))),
+    powerTurn(response + powerToolbar("Copy code")),
+    powerTurn(response + `<div hidden>${powerToolbar("Copy")}</div>`),
+    powerTurn(powerAnswer(`<div data-content-search-unit-key="tool">${powerText("tool output")}</div>`) + powerToolbar("Copy")),
+    powerTurn(`<div data-content-search-unit-key="other">${powerText("unowned content")}</div>` + powerToolbar("Copy")),
+  ];
+  for (const html of cases) {
+    const seen = observe(html + composer);
+    assert.deepEqual([seen.phase, seen.result], ["unknown", undefined], html);
+  }
+});
+
 test("the answer leaves out screen-reader-only headings, by class or by clipped 1px style, and keeps visible content", () => {
   const content = `<p>visible line</p><pre><code>const x = 1;</code></pre><ul><li>item one</li><li>item two</li></ul>`;
   const clipped = `style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)"`;

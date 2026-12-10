@@ -7,28 +7,36 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
     const box = node.getBoundingClientRect(), style = getComputedStyle(node);
     return box.width > 0 && box.height > 0 && style.visibility !== "hidden" && style.display !== "none";
   };
+  const shown = node => {
+    for (let at = node; at; at = at.parentElement) if (at.matches('[hidden],[inert],[aria-hidden="true"]')) return false;
+    return visible(node) && node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false;
+  };
   const label = node => normalize(node.getAttribute("aria-label") || node.getAttribute("title") || node.textContent);
   const controls = [...document.querySelectorAll('button,[role="button"],a[href]')].filter(visible);
   const enabled = node => !node.disabled && node.getAttribute("aria-disabled") !== "true";
+  const powerText = '[data-markdown-text-style="assistant-message"]';
+  const answerBody = `.markdown,${powerText}`;
   const login = controls.some(node => /^(log in|sign in|로그인)$/i.test(label(node)));
   const challenge = document.querySelector('iframe[src*="challenges.cloudflare.com"],iframe[src*="/cdn-cgi/challenge-platform/"],[data-testid="challenge-running"],#challenge-form,#challenge-running,#cf-challenge-running');
   const approval = controls.some(node => /^(approve|allow|always allow|confirm|승인|허용|항상 허용)$/i.test(label(node)) && !node.closest('[data-message-author-role="user"]'));
   // Product notices sit in dialogs and alerts, outside every turn. Their wording follows
   // codex-chatgpt-web and oracle (MIT); see THIRD_PARTY_NOTICES.md.
   const notices = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="alert"],[role="status"]')]
-    .filter(node => visible(node) && !node.closest('[data-message-author-role],[data-user-message-bubble],.markdown'));
+    .filter(node => visible(node) && !node.closest(`[data-message-author-role],[data-user-message-bubble],${answerBody}`));
   const notice = pattern => notices.some(node => pattern.test(normalize(node.textContent)));
   const expired = notice(/your session has expired|你的工作階段已過期|您的工作階段已過期|你的会话已过期|您的会话已过期|세션이 만료되었습니다/i);
   const limited = notice(/too many requests|making requests too quickly|temporarily limited access|太多要求|太多请求|リクエストが多すぎます|요청이 너무 많습니다|요청을 너무 빠르게|너무 많은 요청/i);
   const user = '[data-message-author-role="user"],[data-chatgpt-search-unit-key$=":user"],[data-user-message-bubble]';
-  const assistant = '[data-message-author-role="assistant"],[data-chatgpt-search-unit-key$=":assistant"]';
+  const searchUnit = '[data-content-search-unit-key]';
+  const powerReply = `${searchUnit}:has(> [data-conversation-role="assistant"])`;
+  const assistant = `[data-message-author-role="assistant"],[data-chatgpt-search-unit-key$=":assistant"],${powerReply}`;
   const turns = [...document.querySelectorAll(user)].filter(node => visible(node) && !node.parentElement?.closest(user));
   const after = (anchor, node) => !!(anchor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) && !anchor.contains(node);
   // The "Continue in ChatGPT Work" card: after the last user turn, exactly two buttons, Stay with a
   // countdown or Continue with a key hint. It may sit collapsed in "Previous activity" (openai/codex#52717).
   const buttons = 'button,[role="button"]';
   const handoff = [...document.querySelectorAll(buttons)]
-    .filter(node => !node.closest(`${user},.markdown,pre`) && (!turns.length || after(turns.at(-1), node))
+    .filter(node => !node.closest(`${user},${answerBody},pre`) && (!turns.length || after(turns.at(-1), node))
       && /stay in chat|chat에 머무르기/i.test(normalize(node.textContent)))
     .map(button => {
       let card = button.parentElement;
@@ -74,7 +82,12 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
     return node.classList.contains("sr-only") || style.display === "none" || style.visibility === "hidden"
       || style.position === "absolute" && style.overflow === "hidden" && parseFloat(style.width) <= 1 && parseFloat(style.height) <= 1;
   };
-  const source = response?.querySelector(".markdown") ?? response;
+  const power = response?.matches(powerReply);
+  // In this layout the assistant role is on a clipped heading. Read the answer
+  // owned by its search unit and leave nested tool search units alone.
+  const source = power ? [...response.querySelectorAll(powerText)].findLast(node =>
+    node.closest(searchUnit) === response && !node.closest(user) && shown(node))
+    : response?.querySelector(".markdown") ?? response;
   const hidden = source ? [...source.querySelectorAll("*")].filter(unread) : [];
   const block = node => node.nodeType === Node.ELEMENT_NODE && !/^(inline|contents)/.test(getComputedStyle(node).display);
   // Only an element that holds a hidden node is split. Its parts join with a line break at block edges only.
@@ -95,11 +108,22 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   const stops = controls.filter(node => enabled(node) && (node.getAttribute("data-testid") === "stop-button" || !!node.querySelector(stopGlyph)
     || /^(stop (generating|response)|응답 중지|응답 생성 중지)$/i.test(label(node))));
   // A copy action after the bound answer marks it finished, in any language. The labels stay a fallback.
-  const turn = response?.closest('[data-turn-key],[data-testid^="conversation-turn-"]');
+  const turnBoundary = '[data-turn-key],[data-testid^="conversation-turn-"]';
+  const turn = response?.closest(turnBoundary);
   const copies = [...document.querySelectorAll('button[data-testid="copy-turn-action-button"]')]
     .filter(node => !!response && visible(node) && enabled(node) && (response.contains(node) || after(response, node)) && belongs(node)
       && (!turn || turn.contains(node)));
-  const completion = copies.length > 0 || controls.some(node => belongs(node) && /^(regenerate response|read aloud|응답 다시 생성|소리 내어 읽기)$/i.test(label(node)));
+  // The Power toolbar may omit test IDs. Its Copy control must follow the
+  // bound answer body, in the same turn and outside message content.
+  const completion = power
+    ? !!source && !!turn && controls.some(node => {
+      const unit = node.closest(searchUnit);
+      return node.matches('button') && node.closest('.turn-action-controls') && (!unit || unit === response)
+        && node.closest(turnBoundary) === turn && belongs(node) && after(source, node)
+        && !node.closest(`${user},${answerBody}`) && shown(node) && enabled(node)
+        && (node.getAttribute("data-testid") === "copy-turn-action-button" || /^(copy|복사|复制|複製)$/i.test(label(node)));
+    })
+    : copies.length > 0 || controls.some(node => belongs(node) && /^(regenerate response|read aloud|응답 다시 생성|소리 내어 읽기)$/i.test(label(node)));
   const stopped = controls.some(node => belongs(node) && /^(thought stopped|response stopped|생각 중지됨|응답이 중지됨)$/i.test(label(node)));
   const banners = [...document.querySelectorAll('[role="alert"],[role="status"]')].filter(node => visible(node) && !node.closest(`${user},${assistant}`));
   const disconnected = banners.some(node => /^(connection (interrupted|lost)|message timed out|연결이 해제되었습니다|메시지 전송 시간이 초과되었습니다)/i.test(label(node)));
@@ -113,12 +137,8 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   // Tool approval card of the current turn (codex-chatgpt-web, MIT): the question sits in a
   // visible role="alert" outside answers and user messages. Korean wording is unverified.
   const question = /^(?:Allow ChatGPT to use (.+)\?|ChatGPT[가이]? ?(.+?)[을를]? 사용하도록 허용(?:하시겠습니까|할까요)\?)$/;
-  const shown = node => {
-    for (let at = node; at; at = at.parentElement) if (at.matches('[hidden],[inert],[aria-hidden="true"]')) return false;
-    return visible(node) && node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false;
-  };
   const cards = !matched ? [] : [...document.querySelectorAll('[role="alert"]')]
-    .filter(node => belongs(node) && shown(node) && !node.closest(`.markdown,${user},[contenteditable="true"]`))
+    .filter(node => belongs(node) && shown(node) && !node.closest(`${answerBody},${user},[contenteditable="true"]`))
     .map(alert => ({ alert, asks: [alert, ...alert.querySelectorAll("*")].filter(node => question.test(normalize(node.textContent))) }))
     .filter(card => card.asks.length);
   let prompt, allows = [], denies = [];

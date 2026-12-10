@@ -30,6 +30,8 @@ The binary verification, managed runtime, secret separation, readiness checks, a
 
 The `chat` completion and notice detection in `chat-dom.mjs` ports ideas from this project: completion by a copy action after the answer and no Stop control, the language-neutral Stop glyph, the stable-answer settle time, and the rate-limit, expired-session and message-too-long notice wording. Inspected commit for this port: `7e18e5217b468393b84dbd648fb26def90f468f1`.
 
+The Power answer detection follows the published structure of `tests/fixtures/chatgpt-power-complete.html` (blob `7f682e8c5ce726233b0b163f5404e527150b0e08`) and the toolbar observation in issue #808. Akra's regression fixtures use synthetic replies.
+
 The `chat` tool approval card handling in `chat-dom.mjs` and `chat.mjs` ports ideas from `resolveChatGptToolConfirmation`, `throwIfChatGptToolApprovalRequired` and `tests/tool-approval-dom.test.ts`: the "Allow ChatGPT to use <app>?" question in a `role="alert"`, the anchored Allow once / Allow match that excludes Always allow, the unique Allow and Deny buttons, the wait for Stop to disappear before a click, and the exclusion of answers, user messages, hidden cards and old turns. No code is copied verbatim.
 
 The `chat` trusted send in `chat-dom.mjs` ports the composer input from the same commit: the whole composer is selected and replaced with the page's plain-text `execCommand("insertText")` instead of CDP `Input.insertText`, the text is read back and compared exactly, and a rejected draft is cleared.
