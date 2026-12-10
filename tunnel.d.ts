@@ -4,8 +4,9 @@ type Environment = Readonly<Record<string, string | undefined>>;
 
 export function resolveTunnelHome(env?: Environment, userHome?: string): string;
 
-/** The value to pass as TUNNEL_CLIENT_STATE_DIR, or undefined to use the client's default. */
-export function tunnelClientStateOverride(home: string, env?: Environment, userHome?: string): string | undefined;
+/** The directory overrides TUNNEL_CLIENT_STATE_DIR when defined. */
+export function resolveTunnelClientState(home: string, env?: Environment, userHome?: string):
+  { isolated: false; directory: string | undefined } | { isolated: true; directory: string };
 
 export function installedCoreContractSha256(runtimeRoot: string): Promise<string>;
 

@@ -30,12 +30,14 @@ function canonicalHome(home) {
 }
 
 /** Keep the default home's existing aliases. Give each other home its own alias registry. */
-export function tunnelClientStateOverride(home, env = process.env, userHome = homedir()) {
+export function resolveTunnelClientState(home, env = process.env, userHome = homedir()) {
   const selected = canonicalHome(home);
   const defaultHome = canonicalHome(defaultTunnelHome(env, userHome));
   const sameHome = process.platform === "win32"
     ? selected.toLowerCase() === defaultHome.toLowerCase() : selected === defaultHome;
-  return sameHome ? env.TUNNEL_CLIENT_STATE_DIR?.trim() || undefined : join(selected, "client-state");
+  return sameHome
+    ? { isolated: false, directory: env.TUNNEL_CLIENT_STATE_DIR?.trim() || undefined }
+    : { isolated: true, directory: join(selected, "client-state") };
 }
 
 /** Read the agent's own package. Node's ancestor lookup is unsuitable for an installation check. */

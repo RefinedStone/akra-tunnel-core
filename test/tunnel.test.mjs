@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  installedCoreContractSha256, resolveTunnelHome, TUNNEL_RUNTIME_SCHEMA_VERSION, TunnelRuntimeService, tunnelClientStateOverride,
+  installedCoreContractSha256, resolveTunnelClientState, resolveTunnelHome, TUNNEL_RUNTIME_SCHEMA_VERSION, TunnelRuntimeService,
 } from "akra-tunnel-core/tunnel";
 
 test("keep the default alias registry and isolate each explicitly selected Tunnel home", async (t) => {
@@ -20,10 +20,10 @@ test("keep the default alias registry and isolate each explicitly selected Tunne
   const existing = join(root, "existing");
   const env = { AKRA_TUNNEL_HOME: alias, TUNNEL_CLIENT_STATE_DIR: existing };
   assert.equal(resolveTunnelHome(env, root), alias);
-  assert.equal(tunnelClientStateOverride(defaultHome, {}, root), undefined);
-  assert.equal(tunnelClientStateOverride(alias, env, root), existing);
-  assert.equal(tunnelClientStateOverride(first, env, root), join(first, "client-state"));
-  assert.equal(tunnelClientStateOverride(second, env, root), join(second, "client-state"));
+  assert.deepEqual(resolveTunnelClientState(defaultHome, {}, root), { isolated: false, directory: undefined });
+  assert.deepEqual(resolveTunnelClientState(alias, env, root), { isolated: false, directory: existing });
+  assert.deepEqual(resolveTunnelClientState(first, env, root), { isolated: true, directory: join(first, "client-state") });
+  assert.deepEqual(resolveTunnelClientState(second, env, root), { isolated: true, directory: join(second, "client-state") });
 });
 
 test("reads the manifest and verifies declared artifacts without executing them", async (t) => {
