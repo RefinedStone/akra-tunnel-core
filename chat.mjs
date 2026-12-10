@@ -13,6 +13,8 @@ export { acquireHostLease } from "./host-lease.mjs";
 export { selectChatHome } from "./chat-home-migration.mjs";
 
 const origin = "https://chatgpt.com";
+const temporaryQuery = "?temporary-chat=true";
+const temporaryStartUrl = origin + "/" + temporaryQuery;
 const conversationUrl = value => typeof value === "string" && /^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const digest = value => createHash("sha256").update(value).digest("hex");
 const checkId = id => {
@@ -172,7 +174,7 @@ export class ChatSessionService {
         typeof instruction !== "string" || !instruction.trim() || instruction.length > 250_000 ||
         !Number.isSafeInteger(maxResumes) || maxResumes < 0 || !validConnector(connector) ||
         !validModel(model) || !validEffort(effort) || !attachments) throw new Error("CHAT_REQUEST_INVALID");
-    const startUrl = chatUrl ?? (origin + (mode === "temporary" ? "/?temporary-chat=true" : "/"));
+    const startUrl = chatUrl ?? (mode === "temporary" ? temporaryStartUrl : origin + "/");
     // Without a choice or files the fingerprint stays as before, so stored requests keep matching.
     const fingerprint = digest(JSON.stringify([mode, chatUrl, instruction, maxResumes, ...(connector ? [connector.appId, connector.name] : []),
       ...(choice ? ["model", model ?? null, effort ?? null] : []),
@@ -646,7 +648,11 @@ export class ChatSessionService {
       // Reopening after restart is itself a recovery attempt.
       return { phase: "load_failed" };
     }
-    if (url !== origin + "/" && url !== origin + "/?temporary-chat=true" && !conversationUrl(url)) return { phase: "blocked" };
+    // Temporary chats can gain a conversation ID after sending. Observe the live page
+    // with the original query intact, without using that address for a later reload.
+    const temporaryConversation = record.mode === "temporary" && url.endsWith(temporaryQuery)
+      && conversationUrl(url.slice(0, -temporaryQuery.length));
+    if (url !== origin + "/" && url !== temporaryStartUrl && !conversationUrl(url) && !temporaryConversation) return { phase: "blocked" };
     return this.#dom(page, record, { action: "observe", expectedUrl: url });
   }
 
