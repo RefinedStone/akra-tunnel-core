@@ -171,6 +171,34 @@ test("a trigger replaced while Escape closes the picker does not receive key rel
   assert.deepEqual(f.state.events.filter(event => event.key).map(event => [event.type, event.key]), [["keyDown", "Escape"]]);
 });
 
+// Live 2026-12-12: the trigger's label changed width between the read and the click, so its centre moved 2.3px.
+// Each moved read shifts the same trigger one 10px column right, as a wider label would.
+const movingTrigger = moves => ({ afterEvaluate({ args, result, document }) {
+  if (moves.left <= 0 || args.action !== "read" || result.open !== false) return;
+  moves.left--;
+  const control = document.querySelector("[aria-controls=picker]");
+  control.before(document.createElement("span"));
+} });
+
+test("a trigger that moves before the press is hovered again and clicked once where it held", async t => {
+  const moves = { left: 2 };
+  const f = await harness(t, "power", { hooks: movingTrigger(moves), options: { readinessMs: 5_000 } });
+  const result = await f.host.submit({ ...request, model: "position:1", effort: 3 });
+  assert.deepEqual([result.delivery, result.reason, f.level(), f.open(), f.state.sends], ["host_acknowledged", undefined, 3, false, 1]);
+  assert.equal(moves.left, 0);
+  const mouse = f.state.events.filter(event => event.method === "Input.dispatchMouseEvent").map(event => event.type);
+  // The first move comes after the opening read, the second during the first hover: two hovers, then one press.
+  assert.deepEqual(mouse.slice(0, 4), ["mouseMoved", "mouseMoved", "mousePressed", "mouseReleased"]);
+  assert.ok(onlyTrustedPicks(f.state.input), f.state.input.join());
+});
+
+test("a trigger that never holds still is not pressed and nothing is typed", async t => {
+  const f = await harness(t, "power", { hooks: movingTrigger({ left: Infinity }) });
+  const result = await f.host.submit({ ...request, model: "position:1", effort: 3 });
+  assert.deepEqual([result.delivery, result.reason, f.state.sends, f.state.inserted.length], ["not_sent", "model_unconfirmed", 0, 0]);
+  assert.deepEqual(f.state.events.filter(event => event.type === "mousePressed" || event.type === "mouseReleased"), []);
+});
+
 test("dropdown picker: a test id row is picked, the closed menu is reopened, the effort is set and the draft is sent once", async t => {
   const f = await harness(t, "dropdown");
   const result = await f.host.submit({ ...request, model: "model-switcher-gpt-6-thinking", effort: 2 });

@@ -580,14 +580,29 @@ export class ChatSessionService {
     return !!(await this.#until(page, context, next => next.open === false && next.controlId === controlId));
   }
 
-  async #click(page, context, { x, y, targetId }, target) {
-    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
-      const current = target(await this.#read(page, context), type);
-      if (!current || current.targetId !== targetId || current.x !== x || current.y !== y ||
-          await page.url() !== context.expectedUrl) throw new Error("CHAT_PICKER_CHANGED");
+  async #click(page, context, { targetId }, target) {
+    const deadline = this.#clock.now() + this.#readyMs;
+    const current = async type => {
+      const next = target(await this.#read(page, context), type);
+      if (!next || next.targetId !== targetId || await page.url() !== context.expectedUrl) throw new Error("CHAT_PICKER_CHANGED");
       this.#assertActive(page);
-      await page.cdp.sendCommand("Input.dispatchMouseEvent", type === "mouseMoved" ? { type, x, y } : { type, x, y, button: "left", clickCount: 1 });
+      return { x: next.x, y: next.y };
+    };
+    const mouse = (type, at) => page.cdp.sendCommand("Input.dispatchMouseEvent",
+      type === "mouseMoved" ? { type, ...at } : { type, ...at, button: "left", clickCount: 1 });
+    // The same element can still move while the page settles: its label changes width (2026-12-12).
+    // A hover picks nothing, so it follows the element; the press needs a point that held across a hover.
+    let at = await current("mouseMoved");
+    while (true) {
+      await mouse("mouseMoved", at);
+      const held = await current("mousePressed");
+      if (samePoint(held, at)) break;
+      if (this.#clock.now() >= deadline) throw new Error("CHAT_PICKER_CHANGED");
+      at = held;
     }
+    await mouse("mousePressed", at);
+    if (!samePoint(await current("mouseReleased"), at)) throw new Error("CHAT_PICKER_CHANGED");
+    await mouse("mouseReleased", at);
   }
 
   // Arrow and Escape keys only; each dispatch stays bound to its picker and focused effort owner.
