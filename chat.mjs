@@ -571,12 +571,13 @@ export class ChatSessionService {
     return this.#until(page, context, next => next.open === true);
   }
 
-  // False when the picker stays open.
+  // Confirm that the same trigger's menu is closed before restoring composer focus.
   async #closePicker(page, context) {
     const state = await this.#read(page, context);
-    if (!state.open) return true;
-    await this.#key(page, context, "Escape", { menuId: state.menuId, controlId: state.control?.targetId });
-    return !!(await this.#until(page, context, next => next.open !== true));
+    if (state.open !== true) return state.open === false;
+    const { menuId, controlId } = state;
+    await this.#key(page, context, "Escape", { menuId, controlId });
+    return !!(await this.#until(page, context, next => next.open === false && next.controlId === controlId));
   }
 
   async #click(page, context, { x, y, targetId }, target) {
@@ -594,7 +595,8 @@ export class ChatSessionService {
     for (const type of ["keyDown", "keyUp"]) {
       const state = await this.#read(page, context);
       const matches = key === "Escape"
-        ? state.control?.targetId === target.controlId && (state.open ? state.menuId === target.menuId : type === "keyUp")
+        ? !!target.controlId && state.controlId === target.controlId
+          && (state.open === true ? state.menuId === target.menuId : state.open === false && type === "keyUp")
         : state.open && state.effort?.targetId === target.targetId && state.effort.focused &&
           (type === "keyUp" || state.effort.value === target.from);
       if (!matches || await page.url() !== context.expectedUrl) throw new Error("CHAT_PICKER_CHANGED");

@@ -37,7 +37,9 @@ export function pickerDom({ action, expectedUrl }) {
   const menu = owned ? document.getElementById(owned)
     : [...document.querySelectorAll('[role="menu"]')].find(node => control.id && (node.getAttribute("aria-labelledby") ?? "").split(/\s+/).includes(control.id));
   const open = control.getAttribute("aria-expanded") === "true" && !!menu && shown(menu);
-  if (!open) return { open: false, control: point(control), menuId: identity(menu) };
+  // The menu can cover the trigger's click point without replacing the trigger.
+  const controlId = identity(control);
+  if (!open) return { open: false, controlId, control: point(control), menuId: identity(menu) };
   // Rows keep their place while a power picker shows its simple view; only the click needs them shown.
   const rows = [...menu.querySelectorAll('[role="menuitemradio"]')].filter(row => row.getAttribute("aria-disabled") !== "true" && !row.closest("[data-model-picker-power-slider],[data-model-reasoning-effort-slider]"));
   const testId = row => /^model-switcher-[\w.-]+$/.test(row.getAttribute("data-testid") ?? "") ? row.getAttribute("data-testid") : null;
@@ -66,7 +68,8 @@ export function pickerDom({ action, expectedUrl }) {
     return { focused: !!owner && document.activeElement === owner, targetId: identity(owner) };
   }
   return {
-    open: true, menuId: identity(menu), control: point(control), toggle: point(menu.querySelector('[data-model-picker-view-toggle="true"]')),
+    open: true, controlId, menuId: identity(menu), control: point(control),
+    toggle: point(menu.querySelector('[data-model-picker-view-toggle="true"]')),
     rows: rows.map((row, index) => ({ id: testId(row) ?? "position:" + (index + 1), label: normalize(row.textContent),
       selected: row.getAttribute("aria-checked") === "true", point: point(row) })),
     effort,
