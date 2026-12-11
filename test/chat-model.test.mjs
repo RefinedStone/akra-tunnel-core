@@ -135,6 +135,42 @@ test("a picker that opens on the press is still picked, closed and sent once", a
   assert.ok(onlyTrustedPicks(f.state.input), f.state.input.join());
 });
 
+test("Escape closes a picker that covers its own trigger and keeps the selected effort", async t => {
+  const f = await harness(t, "powerNested");
+  const doc = f.window.document;
+  const control = doc.querySelector("[aria-controls=picker]");
+  const menu = doc.querySelector("#picker");
+  const hit = doc.elementFromPoint;
+  doc.elementFromPoint = x => {
+    const element = hit(x);
+    return element === control && !menu.hidden ? menu : element;
+  };
+  control.click();
+  const owner = doc.querySelector("#power");
+  owner.focus();
+  for (const key of ["ArrowRight", "Escape"]) {
+    owner.dispatchEvent(new f.window.KeyboardEvent("keydown", { key, bubbles: true }));
+  }
+  assert.deepEqual([f.picked(), f.level(), f.open()], [1, 2, false]);
+
+  const result = await f.host.submit({ ...request, model: "position:1", effort: 2 });
+
+  assert.deepEqual([result.delivery, f.picked(), f.level(), f.open(), f.state.sends], ["host_acknowledged", 1, 2, false, 1]);
+  assert.deepEqual(f.state.events.filter(event => event.key).map(event => [event.type, event.key]),
+    [["keyDown", "Escape"], ["keyUp", "Escape"]]);
+});
+
+test("a trigger replaced while Escape closes the picker does not receive key release or Send", async t => {
+  const f = await harness(t, "power", { hooks: { afterCommand({ params, document }) {
+    if (params.type !== "keyDown" || params.key !== "Escape") return;
+    const control = document.querySelector("[aria-controls=picker]");
+    control.replaceWith(control.cloneNode(true));
+  } } });
+  const result = await f.host.submit({ ...request, model: "position:1", effort: 1 });
+  assert.deepEqual([result.delivery, result.reason, f.state.sends, f.state.inserted.length], ["not_sent", "model_unconfirmed", 0, 0]);
+  assert.deepEqual(f.state.events.filter(event => event.key).map(event => [event.type, event.key]), [["keyDown", "Escape"]]);
+});
+
 test("dropdown picker: a test id row is picked, the closed menu is reopened, the effort is set and the draft is sent once", async t => {
   const f = await harness(t, "dropdown");
   const result = await f.host.submit({ ...request, model: "model-switcher-gpt-6-thinking", effort: 2 });
