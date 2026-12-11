@@ -44,7 +44,14 @@ export function pickerDom({ action, expectedUrl }) {
   const sliders = [...menu.querySelectorAll("[data-model-picker-power-slider],[data-model-reasoning-effort-slider]")].filter(shown);
   const slider = sliders.length === 1 ? sliders[0] : null;
   const thumbs = slider ? slider.querySelectorAll('[role="slider"]') : [];
-  const owner = slider?.closest('[role="menuitem"]');
+  // In the newer power picker the keyboard owner sits inside the slider wrapper
+  // instead of wrapping it. Accept only a single visible, focusable inner owner
+  // when there is no outer owner; never guess between multiple controls.
+  const outerOwner = slider?.closest('[role="menuitem"]');
+  const innerOwners = slider ? [...slider.querySelectorAll('[role="menuitem"]')].filter(shown) : [];
+  const owner = outerOwner && innerOwners.length === 0 ? outerOwner
+    : !outerOwner && innerOwners.length === 1 && innerOwners[0].hasAttribute("tabindex")
+      && innerOwners[0].getAttribute("aria-disabled") !== "true" ? innerOwners[0] : null;
   const int = name => /^\d+$/.test(thumbs[0]?.getAttribute(name) ?? "") ? Number(thumbs[0].getAttribute(name)) : NaN;
   const [min, max, value] = ["aria-valuemin", "aria-valuemax", "aria-valuenow"].map(int);
   const ticks = slider ? [...slider.querySelectorAll("[data-selected]")] : [];

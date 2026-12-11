@@ -10,6 +10,11 @@ const fixtures = {
   power: await readFile(new URL("./fixtures/chat-picker-power.html", import.meta.url), "utf8"),
   dropdown: await readFile(new URL("./fixtures/chat-picker-dropdown.html", import.meta.url), "utf8"),
 };
+// Same behavioral model, with the live December 2026 slider nesting.
+fixtures.powerNested = fixtures.power
+  .replace('<div role="menuitem" id="power" aria-label="Power" aria-describedby="status" tabindex="-1"><div data-model-picker-power-slider></div></div>',
+    '<div data-model-picker-power-slider><div role="menuitem" id="power" aria-label="Power" aria-describedby="status" tabindex="-1"><div id="power-track"></div></div></div>')
+  .replace('document.querySelector("[data-model-picker-power-slider]").innerHTML', 'document.querySelector("#power-track").innerHTML');
 const request = { requestId: "job", session: { mode: "new" }, instruction: "fixture", maxResumes: 0 };
 const connector = { name: "Akra Tunnel", appId: "asdk_app_tunnel" };
 
@@ -100,6 +105,26 @@ test("power picker: a row behind the view toggle and a slider position are picke
   assert.ok(onlyTrustedPicks(f.state.input), f.state.input.join());
   assert.equal(f.state.inserted.length, 1);
   assert.match(f.state.inserted[0], /^\[akra-chat:[a-f0-9-]+\]\n\nfixture$/);
+});
+
+test("power picker: a nested keyboard owner confirms the requested level before one send", async t => {
+  const f = await harness(t, "powerNested");
+  const result = await f.host.submit({ ...request, model: "position:1", effort: 3 });
+  assert.deepEqual([result.delivery, result.reason, f.level(), f.state.sends, f.open()], ["host_acknowledged", undefined, 3, 1, false]);
+  assert.equal(keys(f.state.input, "ArrowRight"), 2);
+  assert.ok(f.state.keyTargets.some(target => target.key === "ArrowRight" && target.id === "power"));
+  assert.ok(onlyTrustedPicks(f.state.input));
+});
+
+test("power picker: ambiguous nested keyboard owners fail closed before typing", async t => {
+  const f = await harness(t, "powerNested");
+  const doc = f.window.document;
+  const other = doc.createElement("div");
+  other.setAttribute("role", "menuitem");
+  other.setAttribute("tabindex", "0");
+  doc.querySelector("[data-model-picker-power-slider]").append(other);
+  const result = await f.host.submit({ ...request, model: "position:1", effort: 2 });
+  assert.deepEqual([result.delivery, result.reason, f.state.sends, f.state.inserted.length], ["not_sent", "model_unavailable", 0, 0]);
 });
 
 test("a picker that opens on the press is still picked, closed and sent once", async t => {
