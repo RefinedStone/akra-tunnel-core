@@ -192,12 +192,18 @@ test("a trigger that moves before the press is hovered again and clicked once wh
   assert.ok(onlyTrustedPicks(f.state.input), f.state.input.join());
 });
 
-test("a trigger that never holds still is not pressed and nothing is typed", async t => {
-  const f = await harness(t, "power", { hooks: movingTrigger({ left: Infinity }) });
-  const result = await f.host.submit({ ...request, model: "position:1", effort: 3 });
-  assert.deepEqual([result.delivery, result.reason, f.state.sends, f.state.inserted.length], ["not_sent", "model_unconfirmed", 0, 0]);
-  assert.deepEqual(f.state.events.filter(event => event.type === "mousePressed" || event.type === "mouseReleased"), []);
-});
+for (const readinessMs of [0, 1_000]) {
+  test(`a trigger that never holds still is not pressed and nothing is typed (readiness ${readinessMs}ms)`, async t => {
+    const clock = { at: 0, now: () => clock.at, async sleep(ms) { clock.at += ms; } };
+    const f = await harness(t, "power", { hooks: movingTrigger({ left: Infinity }), options: { clock, readinessMs } });
+    const result = await f.host.submit({ ...request, model: "position:1", effort: 3 });
+    assert.deepEqual([result.delivery, result.reason, f.state.sends, f.state.inserted.length], ["not_sent", "model_unconfirmed", 0, 0]);
+    assert.deepEqual(f.state.events.filter(event => event.type === "mousePressed" || event.type === "mouseReleased"), []);
+    // Each retry waits on the clock, so a frozen page ends at the readiness deadline.
+    assert.equal(clock.at, readinessMs);
+    assert.equal(f.state.events.filter(event => event.type === "mouseMoved").length, 1 + readinessMs / 200);
+  });
+}
 
 test("dropdown picker: a test id row is picked, the closed menu is reopened, the effort is set and the draft is sent once", async t => {
   const f = await harness(t, "dropdown");

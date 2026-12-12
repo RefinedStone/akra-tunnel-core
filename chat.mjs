@@ -598,7 +598,8 @@ export class ChatSessionService {
       const held = await current("mousePressed");
       if (samePoint(held, at)) break;
       if (this.#clock.now() >= deadline) throw new Error("CHAT_PICKER_CHANGED");
-      at = held;
+      await this.#clock.sleep(Math.min(200, Math.max(0, deadline - this.#clock.now())));
+      at = await current("mouseMoved");
     }
     await mouse("mousePressed", at);
     if (!samePoint(await current("mouseReleased"), at)) throw new Error("CHAT_PICKER_CHANGED");
