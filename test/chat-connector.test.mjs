@@ -376,3 +376,28 @@ test("temporary chat with a native connector chip completes through one trusted 
   assert.equal(f.state.sends, 1);
   assert.equal(await f.page.url(), "https://chatgpt.com/?temporary-chat=true");
 });
+
+for (const edited of [false, true]) {
+  test("interrupted connector input " + (edited ? "preserves edited text" : "clears its own trigger"), async t => {
+    const f = await harness(t);
+    const insert = f.page.insertText;
+    f.page.insertText = text => {
+      if (text === "@") return insert(text);
+      if (edited) f.composer.append("my note");
+      throw new Error("input interrupted");
+    };
+    const result = await f.service.submit({ ...request, connector });
+    assert.equal(result.delivery, "not_sent");
+    assert.equal(f.composer.textContent, edited ? "@my note" : "");
+    assert.equal(f.state.sends, 0);
+  });
+}
+
+test("a confirmed chip is removed when preflight fails before draft insertion", async t => {
+  const f = await harness(t, { trusted: true });
+  f.page.cdp.attach = () => { throw new Error("unavailable"); };
+  const result = await f.service.submit({ ...request, connector });
+  assert.equal(result.delivery, "not_sent");
+  assert.equal(f.composer.textContent, "");
+  assert.equal(f.state.sends, 0);
+});

@@ -201,6 +201,7 @@ export class ChatSessionService {
       let page;
       // Set once this job's files reached the input. A job that ends unsent removes their previews.
       let attached = false;
+      let cleanupConnector;
       try {
         page = await this.#pageFor(requestId);
         this.#assertActive(page);
@@ -227,7 +228,7 @@ export class ChatSessionService {
           this.#noteLimit(record);
         } else if (choice && (record.reason = await this.#selectModel(page, choice, startUrl, !!connector, focus, record.marker))) {
           // Nothing is typed before the choice is confirmed, so nothing can be sent.
-        } else if (connector && (record.reason = await this.#selectConnector(page, connector, startUrl, record.marker))) {
+        } else if (connector && (record.reason = await this.#selectConnector(page, connector, startUrl, record.marker, cleanup => { cleanupConnector = cleanup; }))) {
           // The draft is never inserted, so nothing can be sent.
         } else if (attachments.length && (record.reason = await this.#attach(page, attachments, startUrl, record.marker, () => { attached = true; }))) {
           // The draft is never inserted, so nothing can be sent.
@@ -325,6 +326,7 @@ export class ChatSessionService {
         } else record.phase = "load_failed";
       }
       if (attached && record.delivery === "not_sent") await this.#detach(page, attachments, startUrl).catch(() => {});
+      if (cleanupConnector && record.delivery === "not_sent") await cleanupConnector().catch(() => {});
       record.submissionFinished = true;
       await save(record);
       return publicObservation(record);
@@ -456,20 +458,31 @@ export class ChatSessionService {
   }
 
   // Reuses the legacy mention picker on the idle composer. Returns a reason when the chip is not confirmed.
-  async #selectConnector(page, connector, expectedUrl, marker) {
+  async #selectConnector(page, connector, expectedUrl, marker, onInput) {
     await this.#assertChatInput(page, marker, expectedUrl);
     const { turnId } = await page.evaluate(continuationDom, { expectedUrl });
     // allowStopped accepts any idle last turn (or none), not only a failed one.
     const args = { expectedUrl, expectedTurnId: turnId, allowStopped: true, menuOnly: true, akraOwned: true };
+    let query = "";
+    const cleanup = async () => {
+      await this.#assertChatInput(page, marker, expectedUrl);
+      const result = await page.evaluate(continuationDom, { ...args, action: "clear_connector", query, plugin: connector });
+      // ChatGPT persists drafts asynchronously. Let the empty edit settle before navigation.
+      if (result.cleared) await this.#clock.sleep(2000);
+    };
     try {
       await selectPlugins({
         read: async (action, extra) => {
           await this.#assertChatInput(page, marker, expectedUrl);
+          // Defer cleanup to the guarded not_sent path, including unexpected picker failures.
+          if (action === "clear_query") return { cleared: false };
           return page.evaluate(continuationDom, { ...args, action, ...extra });
         },
         insertText: async text => {
           await this.#assertChatInput(page, marker, expectedUrl);
-          return page.insertText(text);
+          onInput(cleanup);
+          await page.insertText(text);
+          query += text;
         },
         assertActive: () => this.#assertActive(page),
       }, [connector]);
