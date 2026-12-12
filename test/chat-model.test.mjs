@@ -205,6 +205,20 @@ for (const readinessMs of [0, 1_000]) {
   });
 }
 
+test("a trigger redrawn by its own press is released on the same element and picked once", async t => {
+  let moved = false;
+  const f = await harness(t, "power", { pressOpens: true, hooks: { afterCommand({ params, document }) {
+    if (moved || params.type !== "mousePressed") return;
+    moved = true;
+    document.querySelector("[aria-controls=picker]").before(document.createElement("span"));
+  } } });
+  const result = await f.host.submit({ ...request, model: "position:1", effort: 4 });
+  assert.ok(moved);
+  assert.deepEqual([result.delivery, result.reason, f.level(), f.open(), f.state.sends], ["host_acknowledged", undefined, 4, false, 1]);
+  const [pressed, released] = f.state.events.filter(event => event.type === "mousePressed" || event.type === "mouseReleased");
+  assert.deepEqual([pressed.type, released.type], ["mousePressed", "mouseReleased"]);
+});
+
 test("dropdown picker: a test id row is picked, the closed menu is reopened, the effort is set and the draft is sent once", async t => {
   const f = await harness(t, "dropdown");
   const result = await f.host.submit({ ...request, model: "model-switcher-gpt-6-thinking", effort: 2 });

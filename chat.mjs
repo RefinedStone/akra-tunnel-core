@@ -460,7 +460,7 @@ export class ChatSessionService {
     await this.#assertChatInput(page, marker, expectedUrl);
     const { turnId } = await page.evaluate(continuationDom, { expectedUrl });
     // allowStopped accepts any idle last turn (or none), not only a failed one.
-    const args = { expectedUrl, expectedTurnId: turnId, allowStopped: true, menuOnly: true };
+    const args = { expectedUrl, expectedTurnId: turnId, allowStopped: true, menuOnly: true, akraOwned: true };
     try {
       await selectPlugins({
         read: async (action, extra) => {
@@ -602,8 +602,9 @@ export class ChatSessionService {
       at = await current("mouseMoved");
     }
     await mouse("mousePressed", at);
-    if (!samePoint(await current("mouseReleased"), at)) throw new Error("CHAT_PICKER_CHANGED");
-    await mouse("mouseReleased", at);
+    // A menu that opens on the press can redraw the trigger a fraction of a pixel away (2026-12-12).
+    // The release goes to the same element, hit at its re-read point.
+    await mouse("mouseReleased", await current("mouseReleased"));
   }
 
   // Arrow and Escape keys only; each dispatch stays bound to its picker and focused effort owner.

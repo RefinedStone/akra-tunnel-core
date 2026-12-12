@@ -1,5 +1,5 @@
 // Serialized into a sandboxed ChatGPT page. Uses rendered DOM only.
-export function continuationDom({ expectedUrl, action = "observe", expectedTurnId, expectedResponseId, readResponseId = false, expectedAccount, prompt, allowDisconnected = false, allowStopped = false, plugins = [], query = "", plugin, menuOnly = false } = {}) {
+export function continuationDom({ expectedUrl, action = "observe", expectedTurnId, expectedResponseId, readResponseId = false, expectedAccount, prompt, allowDisconnected = false, allowStopped = false, plugins = [], query = "", plugin, menuOnly = false, akraOwned = false } = {}) {
   if (location.href !== expectedUrl) return action === "observe"
     ? { chatUrl: location.origin + location.pathname, turnId: null, phase: "unknown", composerEmpty: false, attachments: false, account: null, reason: "conversation_changed", latestUserText: "", assistantProgress: false }
     : { error: "TARGET_NOT_READY" };
@@ -16,7 +16,8 @@ export function continuationDom({ expectedUrl, action = "observe", expectedTurnI
   const managedByAkra = users.some(user =>
     /^\[akra-chat:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\](?:\r?\n|$)/i
       .test((user.innerText ?? user.textContent ?? "").trimStart()));
-  if (managedByAkra && action !== "observe") return { error: "AKRA_MANAGED_CHAT" };
+  // The legacy watch never acts on Akra's chats. Akra's own chat host (akraOwned) still picks its connector in them.
+  if (managedByAkra && action !== "observe" && !akraOwned) return { error: "AKRA_MANAGED_CHAT" };
   const owner = last?.closest('[data-message-id],[data-chatgpt-search-message-ids],[data-chatgpt-search-unit-key]');
   const candidateId = owner?.getAttribute("data-message-id") || owner?.getAttribute("data-chatgpt-search-message-ids") || owner?.getAttribute("data-chatgpt-search-unit-key") || null;
   const turnId = candidateId && candidateId.length <= 512 ? candidateId : null;
