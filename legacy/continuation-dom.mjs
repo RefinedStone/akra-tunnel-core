@@ -113,12 +113,18 @@ export function continuationDom({ expectedUrl, action = "observe", expectedTurnI
   }
   if (action === "plugin_state") return { selectedPlugins, draftText };
   // Removes only this job's own unmatched mention query, so a later job does not stop on it as a user draft.
-  if (action === "clear_query") {
-    if (draftText !== normalize(query) || !samePlugins(selectedPlugins, plugins)) return { cleared: false };
+  if (action === "clear_query" || action === "clear_connector") {
+    const connector = action === "clear_connector";
+    if (connector) {
+      if (!akraOwned || !plugin || !query) return { cleared: false };
+      const ownText = !selectedPlugins.length && draftText === normalize(query);
+      const ownChip = !draftText && query === "@" + plugin.name && samePlugins(selectedPlugins, [plugin]);
+      if (!ownText && !ownChip) return { cleared: false };
+    } else if (draftText !== normalize(query) || !samePlugins(selectedPlugins, plugins)) return { cleared: false };
     const range = document.createRange(), selection = window.getSelection();
     range.selectNodeContents(composer);
     const chip = [...composer.querySelectorAll(mentionSelector)].at(-1);
-    if (chip) range.setStartAfter(chip);
+    if (chip && !connector) range.setStartAfter(chip);
     composer.focus(); selection.removeAllRanges(); selection.addRange(range);
     document.execCommand("delete");
     return { cleared: true };
