@@ -460,7 +460,7 @@ export class ChatSessionService {
     await this.#assertChatInput(page, marker, expectedUrl);
     const { turnId } = await page.evaluate(continuationDom, { expectedUrl });
     // allowStopped accepts any idle last turn (or none), not only a failed one.
-    const args = { expectedUrl, expectedTurnId: turnId, allowStopped: true, menuOnly: true };
+    const args = { expectedUrl, expectedTurnId: turnId, allowStopped: true, menuOnly: true, akraOwned: true };
     try {
       await selectPlugins({
         read: async (action, extra) => {

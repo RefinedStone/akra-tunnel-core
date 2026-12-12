@@ -10,6 +10,7 @@ import { chatDom } from "../chat-dom.mjs";
 const fixture = await readFile(new URL("./fixtures/chat-connector.html", import.meta.url), "utf8");
 const connector = { name: "Akra Tunnel", appId: "asdk_app_tunnel" };
 const request = { requestId: "job", session: { mode: "new" }, instruction: "fixture", maxResumes: 0 };
+const conversationUrl = "https://chatgpt.com/c/00000000-0000-4000-8000-000000000003";
 
 // Runs the shipped page functions in the fixture the way PagePort serializes them.
 // `pick` is the menu's native response to a click: the app id of the chip it renders.
@@ -18,7 +19,7 @@ async function harness(t, { pick = button => button.dataset.appId, edit = () => 
   const home = await mkdtemp(path.join(os.tmpdir(), "akra-core-connector-"));
   const lease = await acquireHostLease(home);
   t.after(async () => { try { await lease.release(); } finally { await rm(home, { force: true, recursive: true }); } });
-  const startUrl = mode === "temporary" ? "https://chatgpt.com/?temporary-chat=true" : "https://chatgpt.com/";
+  const startUrl = mode === "temporary" ? "https://chatgpt.com/?temporary-chat=true" : mode === "continue" ? conversationUrl : "https://chatgpt.com/";
   const dom = new JSDOM(fixture, { url: startUrl, runScripts: "outside-only" });
   const { window } = dom;
   window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 10, height: 10, left: 20, top: 30 });
@@ -117,6 +118,20 @@ function roleLessMenu(document, appId = connector.appId) {
   });
   document.body.append(row);
 }
+
+// Live 2026-12-12: a goal's second turn typed "@tunnel-win", then the legacy Akra-chat guard refused the pick.
+// The refusal ended as chat_preflight_unconfirmed and left the query for the next turn to stop on.
+test("a continued Akra chat still picks its connector and sends once", async t => {
+  const f = await harness(t, { mode: "continue", edit: document => {
+    const earlier = document.createElement("div");
+    earlier.setAttribute("data-message-author-role", "user");
+    earlier.textContent = "[akra-chat:00000000-0000-4000-8000-000000000001]\n\nearlier turn";
+    document.querySelector("main").append(earlier);
+  } });
+  const result = await f.service.submit({ ...request, session: { mode: "continue", chatUrl: conversationUrl }, connector });
+  assert.deepEqual([result.delivery, result.reason, f.state.picks, f.state.sends], ["host_acknowledged", undefined, 1, 1]);
+  assert.match(f.composer.textContent, /^Akra Tunnel \n\[akra-chat:[a-f0-9-]+\]\n\nfixture$/);
+});
 
 test("a role-less mention row is picked by exact app ID and name, and the chip separator is not an attachment", async t => {
   const f = await harness(t, { edit: document => roleLessMenu(document) });
