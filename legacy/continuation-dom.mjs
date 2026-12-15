@@ -40,13 +40,17 @@ export function continuationDom({ expectedUrl, action = "observe", expectedTurnI
   const sendTimeout = transportNotice(sendTimeoutText);
   const disconnected = sendTimeout || transportNotice(disconnectedText);
   const composer = [...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][data-lexical-editor],div.ProseMirror[contenteditable="true"],textarea[placeholder*="Message"],textarea[placeholder*="메시지"],textarea[placeholder*="Ask"]')].find(visible);
-  const composerText = composer ? normalize(composer.value ?? composer.innerText ?? composer.textContent) : "";
+  const draftNode = composer?.cloneNode(true);
+  // Same empty-paragraph suggestion as chatDom. Never edit the live composer.
+  const suggestions = draftNode?.querySelectorAll('p[data-empty-paragraph] > span.ProseMirror-widget[data-cumberbatch][inert][aria-hidden="true"][contenteditable="false"]');
+  suggestions?.forEach(node => node.remove());
+  const composerText = composer ? normalize(composer.value ?? (suggestions.length
+    ? draftNode.textContent : composer.innerText ?? composer.textContent)) : "";
   const mentionSelector = '[app-mention-path],[data-prompt-link-href^="app://"]';
   const selectedPlugins = composer ? [...composer.querySelectorAll(mentionSelector)].filter(el => !el.parentElement?.closest(mentionSelector)).map(el => ({
     name: normalize(el.getAttribute("app-mention-name") || el.getAttribute("app-mention-display-name") || el.getAttribute("data-prompt-link-label")?.replace(/^\$/, "") || el.textContent),
     appId: (el.getAttribute("app-mention-path") || el.getAttribute("data-prompt-link-href") || "").replace(/^app:\/\//, ""),
   })) : [];
-  const draftNode = composer?.cloneNode(true);
   draftNode?.querySelectorAll(mentionSelector).forEach(el => el.remove());
   // Native multi-line insertion uses paragraph/div/br nodes in ProseMirror.
   // textContent alone joins their words and incorrectly rejects our own prompt.
