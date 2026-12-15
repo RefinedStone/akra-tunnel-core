@@ -6,6 +6,25 @@ import { continuationDom } from "../legacy/index.mjs";
 const url = "https://chatgpt.com/c/00000000-0000-4000-8000-000000000001";
 const user = '<article data-message-author-role="user" data-message-id="synthetic-turn">synthetic task</article>';
 const composer = '<form><div id="prompt-textarea" contenteditable="true"></div><button type="button" aria-label="Send prompt">Send</button></form>';
+test("an empty editor with a follow-up suggestion accepts focus without removing user text", () => {
+  const dom = new JSDOM(user + "<button>Thought failed</button>" + composer, { url, runScripts: "outside-only" });
+  try {
+    dom.window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 100, height: 20 });
+    const run = dom.window.eval("(" + continuationDom.toString() + ")");
+    const box = dom.window.document.getElementById("prompt-textarea");
+    box.innerHTML = '<p data-empty-paragraph><span class="ProseMirror-widget" data-cumberbatch inert aria-hidden="true" contenteditable="false">suggestion</span></p>';
+    const args = { expectedUrl: url, expectedTurnId: "synthetic-turn" };
+    assert.equal(run(args).composerEmpty, true);
+    assert.equal(run({ ...args, action: "focus" }).focused, true);
+    box.firstChild.append("typed");
+    assert.equal(run(args).composerEmpty, false);
+    assert.equal(run({ ...args, action: "focus" }).error, "DRAFT_PRESENT");
+    assert.equal(box.textContent, "suggestiontyped");
+  } finally {
+    dom.window.close();
+  }
+});
+
 const states = [
   ["failed", "<button>Thought failed</button>"],
   ["disconnected", '<div role="status">Connection interrupted. Waiting for the complete answer.</div>'],

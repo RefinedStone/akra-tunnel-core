@@ -316,6 +316,10 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   function textOf() {
     const clone = composer.cloneNode(true);
     clone.querySelectorAll(mention).forEach(node => node.remove());
+    // ChatGPT renders a suggested follow-up inside an empty ProseMirror paragraph.
+    // Ignore only its inert decoration on the copy. Keep exact draft checks unchanged.
+    clone.querySelectorAll('p[data-empty-paragraph] > span.ProseMirror-widget[data-cumberbatch][inert][aria-hidden="true"][contenteditable="false"]')
+      .forEach(node => node.remove());
     clone.querySelectorAll("br").forEach(node => node.replaceWith(document.createTextNode("\n")));
     clone.querySelectorAll("p,div,li").forEach(node => { node.prepend("\n"); node.append("\n"); });
     return normalize(composer.value ?? clone.textContent);

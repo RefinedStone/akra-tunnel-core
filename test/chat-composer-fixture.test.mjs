@@ -37,7 +37,7 @@ function page(lines = []) {
   };
   const globals = { document, location: window.location, getComputedStyle: window.getComputedStyle, Node: window.Node };
   return {
-    commands,
+    commands, editor,
     text: () => editor.textContent,
     // ChatGPT draws the send button only while the composer holds text.
     hideSend: () => send.remove(),
@@ -51,6 +51,25 @@ function page(lines = []) {
     close: () => window.close(),
   };
 }
+
+test("an inert inline suggestion is not a draft, but adjacent text and other widgets block", () => {
+  const suggestion = '<span class="ProseMirror-widget" data-cumberbatch inert aria-hidden="true" contenteditable="false"><span>suggestion</span></span>';
+  for (const [markup, empty] of [[suggestion, true], [suggestion + "typed", false],
+    [suggestion.replace(" inert", ""), false], [suggestion.replace("data-cumberbatch", "data-other"), false]]) {
+    const p = page();
+    p.editor.innerHTML = '<p data-empty-paragraph data-placeholder="hint">' + markup
+      + '<img class="ProseMirror-separator"><br class="ProseMirror-trailingBreak"></p>';
+    const before = p.editor.innerHTML;
+    assert.equal(p.run("focus").ready, empty);
+    assert.equal(p.editor.innerHTML, before);
+    const prepared = p.run("prepare");
+    assert.equal(Boolean(prepared.point), empty);
+    assert.deepEqual(p.commands, empty ? ["insertText"] : []);
+    if (empty) assert.ok(p.run("confirm").point);
+    else assert.equal(p.editor.innerHTML, before);
+    p.close();
+  }
+});
 
 test("real composer: a send button drawn after the draft gets the one point, never a second draft", () => {
   const p = page();
