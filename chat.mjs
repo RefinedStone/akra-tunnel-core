@@ -23,7 +23,7 @@ const checkId = id => {
 const validConnector = value => value === undefined || (typeof value?.name === "string" && typeof value.appId === "string" &&
   /^[\p{L}\p{N}_. -]{1,100}$/u.test(value.name) && /^asdk_app_[a-zA-Z0-9_-]{1,180}$/.test(value.appId));
 // A model is a picker row's model-switcher test id or its 1-based position; an effort is a slider position.
-const validModel = value => value === undefined || (typeof value === "string" && /^(?:model-switcher-[\w.-]{1,100}|position:[1-9]\d?)$/.test(value));
+const validModel = value => value === undefined || (typeof value === "string" && /^(?:legacy:gpt-6|model-switcher-[\w.-]{1,100}|position:[1-9]\d?)$/.test(value));
 const validEffort = value => value === undefined || (Number.isSafeInteger(value) && value >= 0 && value <= 10);
 const keyCodes = { ArrowLeft: 37, ArrowRight: 39, Escape: 27 };
 // Selection errors from the shared legacy picker. Other errors keep the existing failure handling.
@@ -516,8 +516,24 @@ export class ChatSessionService {
     let state = await this.#openPicker(page, context);
     if (!state) return "model_unavailable";
     const row = next => next?.rows?.find(item => item.id === model);
-    if (model !== undefined && !row(state)) return "model_unavailable";
-    if (model !== undefined && !row(state).selected) {
+    const legacy = model === "legacy:gpt-6";
+    if (legacy) {
+      if (!state.legacySelected) {
+        if (!state.olderModels && state.toggle) {
+          await this.#click(page, context, state.toggle, next => next.toggle);
+          state = await this.#until(page, context, next => !!next.olderModels);
+        }
+        if (!state?.olderModels) return "model_unavailable";
+        if (!state.submenuOpen) await this.#click(page, context, state.olderModels, next => next.olderModels);
+        state = await this.#until(page, context, next => !!next.legacyRow);
+        if (!state) return "model_unavailable";
+        await this.#click(page, context, state.legacyRow, next => next.legacyRow);
+        state = await this.#until(page, context, next => next.open === false || next.legacySelected);
+        if (state?.open === false) state = await this.#openPicker(page, context);
+        if (!state?.legacySelected) return "model_unconfirmed";
+      }
+    } else if (model !== undefined && !row(state)?.selected) {
+      if (!row(state)) return "model_unavailable";
       // A power picker keeps its rows behind a view toggle.
       if (!row(state).point && state.toggle) {
         await this.#click(page, context, state.toggle, next => next.toggle);
@@ -548,7 +564,8 @@ export class ChatSessionService {
     }
     // Both parts of the choice are confirmed together in one last read.
     state = await this.#read(page, context);
-    const chosen = state.rows?.find(item => item.selected);
+    if (legacy && (!state.legacySelected || (effort === 2 && !/^(High|높음|높게)$/i.test(state.effort?.label)))) return "model_unconfirmed";
+    const chosen = legacy ? { id: model } : state.rows?.find(item => item.selected);
     if (!state.open || (model !== undefined && chosen?.id !== model) || (effort !== undefined && state.effort?.value !== effort)) return "model_unconfirmed";
     // Q-37-6: Pro only for turns without tools.
     // shortcut: Pro is recognized by its visible label only for this refusal, so a renamed Pro passes it; use a structural mark once the page has one.
@@ -590,6 +607,10 @@ export class ChatSessionService {
     if (state.open !== true) return state.open === false;
     const { menuId, controlId } = state;
     await this.#key(page, context, "Escape", { menuId, controlId });
+    if (state.submenuOpen) {
+      const next = await this.#until(page, context, item => !item.submenuOpen);
+      if (next?.open && next.menuId === menuId) await this.#key(page, context, "Escape", { menuId, controlId });
+    }
     return !!(await this.#until(page, context, next => next.open === false && next.controlId === controlId));
   }
 
