@@ -495,44 +495,56 @@ export class ChatSessionService {
   // Picks the model row and effort level with trusted input, confirms both in one read and closes the picker.
   // Returns a reason when the choice is not confirmed; then nothing is typed or sent.
   async #selectModel(page, choice, expectedUrl, tools, focus, marker) {
-    if (!page.cdp) return "model_unavailable";
-    const context = { expectedUrl, marker };
+    const context = { expectedUrl, marker, stage: "attach" };
+    const fail = reason => {
+      try { page.pickerFailure?.(context.stage, reason); } catch { /* Diagnostics cannot affect delivery. */ }
+      return reason;
+    };
+    if (!page.cdp) return fail("model_unavailable");
     try {
       this.#assertActive(page);
       if (!page.cdp.isAttached()) await page.cdp.attach("1.3");
-      if (!page.cdp.isAttached()) return "model_unavailable";
+      if (!page.cdp.isAttached()) return fail("model_unavailable");
       const reason = await this.#pick(page, choice, context, tools);
-      if (!(await this.#closePicker(page, context))) return reason ?? "model_unconfirmed";
-      if (reason) return reason;
+      if (!reason) context.stage = "close";
+      const closed = await this.#closePicker(page, context);
+      if (reason) return fail(reason);
+      if (!closed) return fail("model_unconfirmed");
+      context.stage = "composer_focus";
       // The picker took the focus; the draft goes back into the empty composer.
-      return (await focus()).ready ? undefined : "model_unconfirmed";
+      return (await focus()).ready ? undefined : fail("model_unconfirmed");
     } catch (error) {
-      if (error.message === "CHAT_PICKER_CHANGED") return "model_unconfirmed";
+      if (error.message === "CHAT_PICKER_CHANGED") return fail("model_unconfirmed");
       throw error;
     }
   }
 
   async #pick(page, { model, effort }, context, tools) {
+    context.stage = "open";
     let state = await this.#openPicker(page, context);
     if (!state) return "model_unavailable";
     const row = next => next?.rows?.find(item => item.id === model);
     const legacy = model === "legacy:gpt-6";
     if (legacy) {
       if (!state.legacySelected) {
+        context.stage = "older_models";
         if (!state.olderModels && state.toggle) {
           await this.#click(page, context, state.toggle, next => next.toggle);
           state = await this.#until(page, context, next => !!next.olderModels);
         }
         if (!state?.olderModels) return "model_unavailable";
+        context.stage = "legacy_row";
         if (!state.submenuOpen) await this.#click(page, context, state.olderModels, next => next.olderModels);
         state = await this.#until(page, context, next => !!next.legacyRow);
         if (!state) return "model_unavailable";
+        context.stage = "legacy_selection";
         await this.#click(page, context, state.legacyRow, next => next.legacyRow);
         state = await this.#until(page, context, next => next.open === false || next.legacySelected);
         if (state?.open === false) state = await this.#openPicker(page, context);
         if (!state?.legacySelected) return "model_unconfirmed";
       }
     } else if (model !== undefined && !row(state)?.selected) {
+      context.stage = "model_row";
       if (!row(state)) return "model_unavailable";
       // A power picker keeps its rows behind a view toggle.
       if (!row(state).point && state.toggle) {
@@ -547,6 +559,7 @@ export class ChatSessionService {
       if (!row(state)?.selected) return "model_unconfirmed";
     }
     if (effort !== undefined) {
+      context.stage = "effort";
       state = await this.#until(page, context, next => !!next.effort);
       const level = state?.effort;
       if (!level || effort < level.min || effort > level.max || !level.available[effort - level.min]) return "model_unavailable";
@@ -562,9 +575,15 @@ export class ChatSessionService {
         if (state?.effort?.value !== to) return "model_unconfirmed";
       }
     }
+    context.stage = "selection_check";
     // Both parts of the choice are confirmed together in one last read.
     state = await this.#read(page, context);
-    if (legacy && (!state.legacySelected || (effort === 2 && !/^(High|높음|높게)$/i.test(state.effort?.label)))) return "model_unconfirmed";
+    if (legacy && !state.legacySelected) return "model_unconfirmed";
+    // The compact picker announces "6 High" and displays "6" alongside that announcement.
+    if (legacy && effort === 2 && !/^(?:(?:GPT-)?6 )?(?:High|높음|높게)$/i.test(state.effort?.label)) {
+      context.stage = "legacy_high";
+      return "model_unconfirmed";
+    }
     const chosen = legacy ? { id: model } : state.rows?.find(item => item.selected);
     if (!state.open || (model !== undefined && chosen?.id !== model) || (effort !== undefined && state.effort?.value !== effort)) return "model_unconfirmed";
     // Q-37-6: Pro only for turns without tools.

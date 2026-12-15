@@ -492,9 +492,12 @@ test("legacy GPT-6 High uses only the exact owned portal row and confirms the si
   assert.deepEqual([f.clicked, f.level(), f.open(), f.state.sends], ["GPT-6", 2, false, 1]);
 });
 test("legacy GPT-6 refuses siblings, ambiguous, disabled and unrelated portal rows", async t => {
-  for (const options of [{ labels: ["GPT-6 Sol", "GPT-6.3"] }, { labels: ["GPT-6", "GPT-6"] }, { disabled: true }, { owned: false }]) {
+  for (const options of [{ labels: ["6", "GPT-6"] }, { labels: ["GPT-6 Sol", "GPT-6.3"] }, { labels: ["GPT-6", "GPT-6"] }, { disabled: true }, { owned: false }]) {
     const f = await legacyPicker(t, options);
+    const failures = [];
+    f.page.pickerFailure = (...args) => failures.push(args);
     assert.equal((await f.host.submit(legacyHigh)).reason, "model_unavailable");
+    assert.deepEqual(failures, [["legacy_row", "model_unavailable"]]);
     assert.deepEqual([f.clicked, f.state.inserted, f.state.sends], [undefined, [], 0]);
   }
 });
@@ -506,4 +509,22 @@ test("legacy GPT-6 refuses a renamed High tick even at the requested position", 
   });
   assert.equal((await f.host.submit(legacyHigh)).reason, "model_unconfirmed");
   assert.deepEqual(f.state.inserted, []);
+});
+
+test("compact legacy row 6 requires an exact High announcement at position 2", async t => {
+  for (const name of ["6 High", "6 높음", "6 Extra High", "6 Sol High", "6.2 High"]) {
+    const f = await legacyPicker(t, { labels: ["GPT-6 Sol", "6", "GPT-6 Astra"] });
+    const doc = f.window.document;
+    const failures = [];
+    f.page.pickerFailure = (...args) => failures.push(args);
+    doc.addEventListener("keydown", () => {
+      doc.querySelector("#level").textContent = doc.querySelector("#status").textContent = name;
+    });
+    const result = await f.host.submit(legacyHigh);
+    const allowed = name === "6 High" || name === "6 높음";
+    assert.equal(f.clicked, "6");
+    assert.equal(f.state.sends, Number(allowed));
+    assert.equal(result.delivery, allowed ? "host_acknowledged" : "not_sent");
+    assert.deepEqual(failures, allowed ? [] : [["legacy_high", "model_unconfirmed"]]);
+  }
 });
