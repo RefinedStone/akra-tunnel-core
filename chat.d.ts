@@ -14,6 +14,8 @@ export interface PagePort {
   load(url: string): Promise<void>;
   url(): string | Promise<string>;
   assertActive?(): void;
+  /** Fixed picker stages only. Never includes page text or request data. */
+  pickerFailure?(stage: string, reason: "model_unavailable" | "model_unconfirmed"): void;
   cdp?: CdpPort;
 }
 

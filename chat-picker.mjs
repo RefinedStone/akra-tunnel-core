@@ -75,7 +75,7 @@ export function pickerDom({ action, expectedUrl }) {
   const sub = trigger?.getAttribute("aria-expanded") === "true" && document.getElementById(trigger.getAttribute("aria-controls"));
   const matches = sub && trigger.id && sub.matches('[role="menu"]') && sub.getAttribute("aria-labelledby") === trigger.id
     ? [...sub.querySelectorAll('[role="menuitemradio"]')].filter(node => node.closest('[role="menu"]') === sub
-      && shown(node) && normalize(node.textContent) === "GPT-6") : [];
+      && shown(node) && ["6", "GPT-6"].includes(normalize(node.textContent))) : [];
   const legacySelected = !!(toggle && shown(toggle) && effort?.label
     && ["6", "GPT-6"].some(name => normalize(toggle.textContent).replaceAll(" ", "") === name + effort.label.replaceAll(" ", "")));
   return {
