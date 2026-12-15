@@ -51,6 +51,7 @@ export interface ChatRequest {
   /**
    * Picks this row of the page's model picker before typing: an `id` from `models()`. Omit to keep the page's model.
    * Needs `PagePort.cdp`. Pro is refused on a turn with a connector.
+   * Also accepts legacy:gpt-6 for the exact GPT-6 entry in Older models.
    */
   model?: string;
   /** Moves the effort slider to this position from `models()` before typing. Omit to keep the page's effort. Needs `PagePort.cdp`. */

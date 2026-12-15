@@ -448,3 +448,62 @@ test("models stops after picker navigation and never sends a closing key to anot
   assert.ok(changed);
   assert.deepEqual(f.state.events.filter(event => event.url !== "https://chatgpt.com/"), []);
 });
+
+async function legacyPicker(t, { labels = ["GPT-6 Sol", "GPT-6", "GPT-6 Astra"], owned = true, disabled = false } = {}) {
+  const f = await harness(t, "powerNested");
+  const doc = f.window.document;
+  const trigger = doc.createElement("div");
+  trigger.id = "older";
+  trigger.setAttribute("role", "menuitem");
+  trigger.setAttribute("aria-haspopup", "menu");
+  trigger.textContent = owned ? "구형 모델" : "Older models";
+  doc.querySelector("#advanced").append(trigger);
+  trigger.onclick = () => {
+    trigger.setAttribute("aria-expanded", "true");
+    trigger.setAttribute("aria-controls", "portal");
+    const menu = doc.createElement("div");
+    menu.id = "portal";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-labelledby", owned ? trigger.id : "other");
+    doc.body.append(menu);
+    for (const label of labels) {
+      const item = doc.createElement("div");
+      item.setAttribute("role", "menuitemradio");
+      item.setAttribute("aria-disabled", String(disabled));
+      item.textContent = label;
+      menu.append(item);
+      item.onclick = () => {
+        f.clicked = label;
+        menu.remove();
+        trigger.setAttribute("aria-expanded", "false");
+        const row = doc.querySelector("#advanced").children[1];
+        row.textContent = label === "GPT-6" ? "6" : label;
+        row.click();
+      };
+    }
+  };
+  return f;
+}
+
+const legacyHigh = { ...request, model: "legacy:gpt-6", effort: 2 };
+test("legacy GPT-6 High uses only the exact owned portal row and confirms the simple view", async t => {
+  const f = await legacyPicker(t);
+  assert.equal((await f.host.submit(legacyHigh)).delivery, "host_acknowledged");
+  assert.deepEqual([f.clicked, f.level(), f.open(), f.state.sends], ["GPT-6", 2, false, 1]);
+});
+test("legacy GPT-6 refuses siblings, ambiguous, disabled and unrelated portal rows", async t => {
+  for (const options of [{ labels: ["GPT-6 Sol", "GPT-6.3"] }, { labels: ["GPT-6", "GPT-6"] }, { disabled: true }, { owned: false }]) {
+    const f = await legacyPicker(t, options);
+    assert.equal((await f.host.submit(legacyHigh)).reason, "model_unavailable");
+    assert.deepEqual([f.clicked, f.state.inserted, f.state.sends], [undefined, [], 0]);
+  }
+});
+test("legacy GPT-6 refuses a renamed High tick even at the requested position", async t => {
+  const f = await legacyPicker(t);
+  const doc = f.window.document;
+  doc.addEventListener("keydown", () => {
+    doc.querySelector("#level").textContent = doc.querySelector("#status").textContent = "Medium";
+  });
+  assert.equal((await f.host.submit(legacyHigh)).reason, "model_unconfirmed");
+  assert.deepEqual(f.state.inserted, []);
+});

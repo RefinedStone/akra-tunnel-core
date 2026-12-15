@@ -1,6 +1,6 @@
 // Runs in the renderer. Keep it self-contained for PagePort serialization.
-// The model and effort picker is found and read by structure and position, never by a model name,
-// whose wording changes often (plan 37 §7.1). Variants follow codex-chatgpt-web model-picker.ts
+// The model and effort picker is found and read by structure and position, except for the explicit legacy selector,
+// since wording changes often (plan 37 §7.1). Variants follow codex-chatgpt-web model-picker.ts
 // and oracle modelSelection.ts and thinkingTime.ts (MIT); see THIRD_PARTY_NOTICES.md.
 export function pickerDom({ action, expectedUrl }) {
   if (location.origin !== "https://chatgpt.com") return { error: "origin" };
@@ -67,9 +67,22 @@ export function pickerDom({ action, expectedUrl }) {
     owner?.focus();
     return { focused: !!owner && document.activeElement === owner, targetId: identity(owner) };
   }
+  // Older models are portalled outside the main menu. Follow both ownership links.
+  const toggle = menu.querySelector('[data-model-picker-view-toggle="true"]');
+  const triggers = [...menu.querySelectorAll('[role="menuitem"][aria-haspopup="menu"]')]
+    .filter(node => shown(node) && /^(Older models|Legacy models|구형 모델|이전 모델)$/i.test(normalize(node.textContent)));
+  const trigger = triggers.length === 1 && triggers[0].getAttribute("aria-disabled") !== "true" ? triggers[0] : null;
+  const sub = trigger?.getAttribute("aria-expanded") === "true" && document.getElementById(trigger.getAttribute("aria-controls"));
+  const matches = sub && trigger.id && sub.matches('[role="menu"]') && sub.getAttribute("aria-labelledby") === trigger.id
+    ? [...sub.querySelectorAll('[role="menuitemradio"]')].filter(node => node.closest('[role="menu"]') === sub
+      && shown(node) && normalize(node.textContent) === "GPT-6") : [];
+  const legacySelected = !!(toggle && shown(toggle) && effort?.label
+    && ["6", "GPT-6"].some(name => normalize(toggle.textContent).replaceAll(" ", "") === name + effort.label.replaceAll(" ", "")));
   return {
+    legacySelected, olderModels: point(trigger), submenuOpen: !!sub && shown(sub),
+    legacyRow: matches.length === 1 && matches[0].getAttribute("aria-disabled") !== "true" ? point(matches[0]) : null,
     open: true, controlId, menuId: identity(menu), control: point(control),
-    toggle: point(menu.querySelector('[data-model-picker-view-toggle="true"]')),
+    toggle: point(toggle),
     rows: rows.map((row, index) => ({ id: testId(row) ?? "position:" + (index + 1), label: normalize(row.textContent),
       selected: row.getAttribute("aria-checked") === "true", point: point(row) })),
     effort,
