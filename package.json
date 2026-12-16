@@ -65,7 +65,7 @@
   "scripts": {
     "test": "node --test",
     "verify": "npm run typecheck && npm test",
-    "typecheck": "tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext chat.d.ts tunnel.d.ts protocol.d.mts activity.d.mts type-tests/protocol-contract.mts legacy/index.d.mts legacy/engine/index.d.mts type-tests/legacy-ports.mts",
+    "typecheck": "tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext chat.d.ts tunnel.d.ts protocol.d.mts activity.d.mts type-tests/protocol-contract.mts type-tests/bound-stop-contract.mts legacy/index.d.mts legacy/engine/index.d.mts type-tests/legacy-ports.mts",
     "verify:package": "node scripts/verify-package.mjs"
   },
   "devDependencies": {

@@ -9,6 +9,12 @@ export interface CdpPort {
 
 export interface PagePort {
   evaluate<A, R>(fn: (args: A) => R, args: A): Promise<Awaited<R>>;
+  /**
+   * Opt-in dispatch for the bound Stop DOM action. Enforce the revocable
+   * permit, same page/registration, and takeover at execution, even if queued.
+   * No fallback to evaluate when unsupported or revoked.
+   */
+  evaluateBoundStop?<A, R>(fn: (args: A) => R, args: A, signal: AbortSignal): Promise<Awaited<R>>;
   insertText(text: string): void | Promise<void>;
   focus(): void | Promise<void>;
   load(url: string): Promise<void>;
@@ -43,11 +49,51 @@ export type ChatSession =
   | { mode: "new" | "temporary" }
   | { mode: "continue"; chatUrl: string };
 
+/** Internal WebHost binding, not a wire/API request or a claim of permission. */
+export interface ChatBoundStopScope {
+  readonly version: 1;
+  readonly webHostId: string;
+  /** Lowercase SHA-256 fingerprint. Use the trusted account source, never a client assertion. */
+  readonly accountFingerprint: string;
+  readonly threadId: string;
+  /** Must equal the Core requestId; the job's URL and marker come from Core. */
+  readonly turnId: string;
+}
+
+export interface ChatBoundStopAuthority {
+  /**
+   * Check the registered host/lease and current browser account. Return a
+   * permit revoked on identity drift or takeover, or null if unconfirmed.
+   * Must not enter this service's lease queue.
+   */
+  verify(scope: ChatBoundStopScope, stage: "bind" | "admit" | "effect"): Promise<AbortSignal | null> | AbortSignal | null;
+  /** Return only the existing page for this active job, without allocating, navigating or recovering it. */
+  activePage(scope: ChatBoundStopScope): PagePort | null | Promise<PagePort | null>;
+  /**
+   * Cancel only this job/card's pending native prompt (or confirm none is pending).
+   * Synchronous, honors the permit at the action, never clicks a card or waits on the service.
+   */
+  cancelPendingApproval?(scope: ChatBoundStopScope, cardId: string, signal: AbortSignal): boolean;
+}
+
+export interface ChatBoundStopRequest {
+  requestId: string;
+  scope: ChatBoundStopScope;
+  /** Absolute epoch milliseconds, at most 30 seconds in the future. */
+  expiresAtMs: number;
+}
+
+export interface ChatBoundStopReceipt {
+  state: "unsupported" | "denied" | "expired" | "stale" | "replayed" | "stopped" | "approval_cancelled" | "unconfirmed";
+}
+
 export interface ChatRequest {
   requestId: string;
   session: ChatSession;
   instruction: string;
   maxResumes: number;
+  /** Opt in at submission. Existing unbound jobs cannot adopt this scope later. */
+  boundStopScope?: ChatBoundStopScope;
   /** Selects this app through the native mention picker before sending. Omit to send without an app. */
   connector?: ChatConnector;
   /**
@@ -148,6 +194,8 @@ export class ChatSessionService {
     approvalMs?: number;
     /** The page view is never shown and draws a frame only on input. The send point is then read after hovers. Default false. */
     inputDrivenFrames?: boolean;
+    /** Unavailable unless the host can vouch for account, registration and page at the point of effect. */
+    boundStop?: ChatBoundStopAuthority;
   });
   /** `cooldownMs` is the time left before a submit may touch the page after a rate limit. */
   status(): { host: boolean; reason?: "chat_host_busy" | "chat_rate_limited"; cooldownMs?: number };
@@ -165,4 +213,6 @@ export class ChatSessionService {
   /** Opens the model picker on the `pageFor(requestId)` page with `cdp`, reads it and closes it. Null when there is no readable picker. */
   models(requestId: string): Promise<ChatModelChoices | null>;
   stop(requestId: string): Promise<ChatObservation | null>;
+  /** Refusal changes nothing; once admitted the scope is consumed even if the effect is unconfirmed. */
+  stopBound(request: ChatBoundStopRequest): Promise<ChatBoundStopReceipt>;
 }
