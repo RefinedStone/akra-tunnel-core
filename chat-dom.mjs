@@ -2,6 +2,7 @@
 export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, cardId, choice, files = [], temporaryRail }) {
   if (location.origin !== "https://chatgpt.com") return { phase: "blocked" };
   if (expectedUrl && location.href !== expectedUrl) return { phase: "unknown" };
+  const scopedStop = action === "boundStopProbe" || action === "boundStopClick";
   const normalize = text => String(text ?? "").replace(/\s+/g, " ").trim();
   const visible = node => {
     const box = node.getBoundingClientRect(), style = getComputedStyle(node);
@@ -52,7 +53,7 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   let handoffId;
   if (handoff) {
     handoffId = handoff.getAttribute("data-akra-handoff");
-    if (!handoffId) {
+    if (!handoffId && !scopedStop) {
       handoffId = crypto.randomUUID();
       handoff.setAttribute("data-akra-handoff", handoffId);
     }
@@ -167,11 +168,14 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
     // Renderers can reuse an alert element for a different request. Consent is
     // bound to the displayed request as well as the element, never its old text.
     const content = JSON.stringify([en ?? ko, tool ?? null, details || null]);
-    if (!alert.getAttribute("data-akra-approval") || alert.getAttribute("data-akra-approval-content") !== content) {
+    const matching = alert.getAttribute("data-akra-approval") && alert.getAttribute("data-akra-approval-content") === content;
+    if (!matching && !scopedStop) {
       alert.setAttribute("data-akra-approval", crypto.randomUUID());
       alert.setAttribute("data-akra-approval-content", content);
     }
-    prompt = { id: alert.getAttribute("data-akra-approval"), app: en ?? ko, ...(tool ? { tool } : {}), ...(details ? { details } : {}) };
+    if (matching || !scopedStop) {
+      prompt = { id: alert.getAttribute("data-akra-approval"), app: en ?? ko, ...(tool ? { tool } : {}), ...(details ? { details } : {}) };
+    }
     // The card's buttons are the nearest ones around the question, never beyond its turn.
     const buttons = scope => [...scope.querySelectorAll('button,[role="button"]')].filter(node => visible(node) && enabled(node));
     const deny = node => /^(deny|거부)$/i.test(label(node));
@@ -183,7 +187,7 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
   }
   if (cards.length && !gate) gate = { phase: "blocked", reason: "approval" };
   // Work handoff and other blockers cannot be bypassed by an approval action.
-  if (gate && action !== "observe" && !(action === "approve" && gate.reason === "approval")) return { ...gate, ready: false, clicked: false };
+  if (gate && !scopedStop && action !== "observe" && !(action === "approve" && gate.reason === "approval")) return { ...gate, ready: false, clicked: false };
   let phase = loadFailed ? "load_failed" : disconnected ? "disconnected" : !matched ? "unknown" : stopped || (matched !== last && !completion) ? "stopped"
     : matched === last && stops.length ? "running" : failed ? "failed" : completion && result ? "complete" : "unknown";
   let issue = phase === "failed" ? "response_error" : undefined;
@@ -211,6 +215,21 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
     ...(prompt && phase === "blocked" && issue === "approval" ? { approval: prompt } : {}),
     ...(matched && /^\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(location.pathname) ? { chatUrl: location.origin + location.pathname } : {}),
   };
+  if (scopedStop) {
+    if (!matched || matched !== last || completion || stopped || failed || disconnected || loadFailed) return { state: "stale" };
+    const running = phase === "running" && !gate && stops.length === 1 &&
+      region?.contains(stops[0]) && shown(stops[0]) &&
+      !stops[0].closest(`${user},${answerBody},[contenteditable="true"]`);
+    if (action === "boundStopClick") {
+      if (!running) return { clicked: false };
+      stops[0].click();
+      return { clicked: true };
+    }
+    if (running) return { state: "running" };
+    if (phase === "blocked" && issue === "approval" && cardId && prompt?.id === cardId &&
+        allows.length === 1 && denies.length === 1) return { state: "approval" };
+    return { state: "stale" };
+  }
   if (action === "approve") {
     if (prompt?.id !== cardId) return { state: "changed" };
     if (stops.length) return { state: "busy" };

@@ -20,6 +20,28 @@ const digest = value => createHash("sha256").update(value).digest("hex");
 const checkId = id => {
   if (typeof id !== "string" || !id.trim() || id.length > 256) throw new Error("CHAT_REQUEST_ID_INVALID");
 };
+const BOUND_STOP_TTL_MS = 30_000;
+const scopeId = value => typeof value === "string" && /^[a-zA-Z0-9_-]{1,256}$/.test(value);
+const stopScope = (value, requestId) => {
+  if (!value || typeof value !== "object") return null;
+  const { version, webHostId, threadId, turnId, accountFingerprint } = value;
+  if (version !== 1 || !scopeId(webHostId) || !scopeId(threadId) || !scopeId(turnId) || turnId !== requestId ||
+      typeof accountFingerprint !== "string" || !/^[0-9a-f]{64}$/.test(accountFingerprint)) return null;
+  return Object.freeze({ version, webHostId, threadId, turnId, accountFingerprint });
+};
+const scopeDigest = scope => digest(JSON.stringify(["bound-stop-v1", scope.webHostId, scope.accountFingerprint, scope.threadId, scope.turnId]));
+// A frontend deadline bounds lease occupancy. Read-only work may finish
+// late; an effect provider must enforce the same revoked permit at execution.
+async function withinStopPermit(signal, run) {
+  if (signal.aborted) throw new Error("CHAT_BOUND_STOP_REVOKED");
+  let revoke;
+  const expiry = new Promise((_, reject) => {
+    revoke = () => reject(new Error("CHAT_BOUND_STOP_REVOKED"));
+    signal.addEventListener("abort", revoke, { once: true });
+  });
+  try { return await Promise.race([expiry, run()]); }
+  finally { signal.removeEventListener("abort", revoke); }
+}
 const validConnector = value => value === undefined || (typeof value?.name === "string" && typeof value.appId === "string" &&
   /^[\p{L}\p{N}_. -]{1,100}$/u.test(value.name) && /^asdk_app_[a-zA-Z0-9_-]{1,180}$/.test(value.appId));
 // A model is a picker row's model-switcher test id or its 1-based position; an effort is a slider position.
@@ -76,12 +98,13 @@ export class ChatSessionService {
   #clock;
   #approvalMs;
   #inputDrivenFrames;
+  #boundStop;
   // shortcut: cooldown lives in memory only, so a host restart forgets it; persist it beside chat-jobs-v1 if restarts hit limits.
   #limits = 0;
   #coolUntil = 0;
 
   // inputDrivenFrames: the page view is never shown and draws a frame only on input (a hidden Electron view).
-  constructor({ home, lease, pageFor, readinessMs = 10_000, settleMs = 2_000, clock = systemClock, approvalMs = 60_000, inputDrivenFrames = false }) {
+  constructor({ home, lease, pageFor, readinessMs = 10_000, settleMs = 2_000, clock = systemClock, approvalMs = 60_000, inputDrivenFrames = false, boundStop }) {
     this.#home = home;
     this.#state = leaseState(lease);
     this.#pageFor = pageFor;
@@ -93,6 +116,13 @@ export class ChatSessionService {
     this.#settleMs = settleMs;
     this.#clock = clock;
     this.#inputDrivenFrames = inputDrivenFrames === true;
+    if (boundStop !== undefined) {
+      if (typeof boundStop?.verify !== "function" || typeof boundStop.activePage !== "function" ||
+          (boundStop.cancelPendingApproval !== undefined && typeof boundStop.cancelPendingApproval !== "function")) {
+        throw new Error("CHAT_BOUND_STOP_AUTHORITY_INVALID");
+      }
+      this.#boundStop = { verify: boundStop.verify, activePage: boundStop.activePage, cancelPendingApproval: boundStop.cancelPendingApproval };
+    }
   }
 
   status() {
@@ -128,7 +158,7 @@ export class ChatSessionService {
     return record;
   }
 
-  #run(id, operation) {
+  #run(id, operation, existingOnly = false) {
     checkId(id);
     const state = this.#state;
     if (!state?.active) return Promise.reject(new Error("CHAT_HOST_BUSY"));
@@ -136,20 +166,24 @@ export class ChatSessionService {
       this.#assertActive();
       if (await realpath(this.#home) !== state.home) throw new Error("CHAT_HOST_HOME_MISMATCH");
       const directory = path.join(state.home, "chat-jobs-v1");
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      await syncDirectory(state.home);
+      if (!existingOnly) {
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        await syncDirectory(state.home);
+      }
       const file = path.join(directory, digest(id) + ".json");
       const record = await readFile(file, "utf8").then(JSON.parse, error => {
         if (error.code === "ENOENT") return null;
         throw error;
       });
       if (record && record.requestId !== id) throw new Error("CHAT_RECORD_INVALID");
-      const save = async (entry) => {
+      const save = async (entry, beforePublish) => {
         const pending = path.join(directory, "." + randomUUID());
         try {
           await writeSynced(pending, JSON.stringify(entry));
+          if (beforePublish && (!(await beforePublish.check()) || !beforePublish.current())) return false;
           await rename(pending, file);
           await syncDirectory(directory);
+          return true;
         } finally { await rm(pending, { force: true }); }
       };
       return operation(record, save);
@@ -163,13 +197,16 @@ export class ChatSessionService {
     page?.assertActive?.();
   }
 
-  submit({ requestId, session, instruction, maxResumes, connector: input, model, effort, attachments: files }) {
+  submit({ requestId, session, instruction, maxResumes, connector: input, model, effort, attachments: files, boundStopScope }) {
     // Snapshot once: validation, fingerprint, selection and send use the same values.
     const connector = input && typeof input === "object" ? { name: input.name, appId: input.appId } : input;
     const choice = model !== undefined || effort !== undefined ? { model, effort } : null;
     const attachments = readAttachments(files);
     const mode = session?.mode;
     const chatUrl = mode === "continue" ? session.chatUrl : undefined;
+    const scope = boundStopScope === undefined ? undefined : stopScope(boundStopScope, requestId);
+    if (scope === null || (scope && (!this.#boundStop || mode === "temporary"))) throw new Error("CHAT_BOUND_STOP_SCOPE_INVALID");
+    const stopBinding = scope ? scopeDigest(scope) : undefined;
     if (!["new", "temporary", "continue"].includes(mode) || (mode === "continue" && !conversationUrl(chatUrl)) ||
         typeof instruction !== "string" || !instruction.trim() || instruction.length > 250_000 ||
         !Number.isSafeInteger(maxResumes) || maxResumes < 0 || !validConnector(connector) ||
@@ -178,8 +215,11 @@ export class ChatSessionService {
     // Without a choice or files the fingerprint stays as before, so stored requests keep matching.
     const fingerprint = digest(JSON.stringify([mode, chatUrl, instruction, maxResumes, ...(connector ? [connector.appId, connector.name] : []),
       ...(choice ? ["model", model ?? null, effort ?? null] : []),
-      ...(attachments.length ? ["attachments", ...attachments.map(file => file.name)] : [])]));
+      ...(attachments.length ? ["attachments", ...attachments.map(file => file.name)] : []),
+      ...(stopBinding ? ["bound-stop-v1", stopBinding] : [])]));
     return this.#run(requestId, async (existing, save) => {
+      const bindingProof = scope ? await this.#verifyBoundStop(scope, "bind") : undefined;
+      if (scope && !bindingProof) throw new Error("CHAT_BOUND_STOP_UNVERIFIED");
       if (existing) {
         if (existing.fingerprint !== fingerprint) throw new Error("CHAT_REQUEST_CONFLICT");
         return publicObservation(await this.#settleUncertain(existing, save));
@@ -189,11 +229,13 @@ export class ChatSessionService {
         if (!info?.isFile() || info.size === 0 || info.size > MAX_ATTACHMENT_BYTES) throw new Error("CHAT_REQUEST_INVALID");
       }
       // Not persisted: the same request ID may be submitted again after the cooldown.
+      if (bindingProof?.aborted) throw new Error("CHAT_BOUND_STOP_UNVERIFIED");
       if (this.status().cooldownMs) return publicObservation({ requestId, delivery: "not_sent", phase: "limited", reason: "cooldown",
         evidence: "none", recovery: "none", resumes: 0, chatUrl });
       const record = { requestId, fingerprint, mode, marker: "[akra-chat:" + randomUUID() + "]", delivery: "not_sent",
         phase: "unknown", evidence: "none", recovery: "none", resumes: 0, maxResumes, chatUrl,
-        sendAttempts: 0, markerCount: 0, approvalHistory: [], observationCount: 0 };
+        sendAttempts: 0, markerCount: 0, approvalHistory: [], observationCount: 0,
+        ...(stopBinding ? { stopBinding } : {}) };
       // Reserve the ID before any page operation. A later submit never injects
       // a second draft, even if this process died before dispatch.
       await save(record);
@@ -205,6 +247,7 @@ export class ChatSessionService {
       try {
         page = await this.#pageFor(requestId);
         this.#assertActive(page);
+        if (bindingProof?.aborted) throw new Error("CHAT_BOUND_STOP_UNVERIFIED");
         // A full load costs dozens of backend requests; stay when already in the conversation.
         // New and temporary jobs always load, so earlier turns never block the bootstrap.
         if (mode !== "continue" || await page.url() !== startUrl) await page.load(startUrl);
@@ -900,6 +943,7 @@ export class ChatSessionService {
   cancelApproval(requestId) {
     return this.#run(requestId, async (record, save) => {
       if (!record) return false;
+      if (record.stopBinding !== undefined) throw new Error("CHAT_BOUND_STOP_REQUIRED");
       await this.#cancelApproval(record, save);
       return true;
     });
@@ -976,9 +1020,116 @@ export class ChatSessionService {
     });
   }
 
+  async #verifyBoundStop(scope, stage, deadline) {
+    try {
+      this.#assertActive();
+      const limit = deadline ?? AbortSignal.any([this.#state.revocation.signal, AbortSignal.timeout(5_000)]);
+      const signal = await withinStopPermit(limit, () => this.#boundStop.verify(scope, stage));
+      this.#assertActive();
+      return signal instanceof AbortSignal && !signal.aborted && !limit.aborted ? signal : null;
+    } catch { return null; }
+  }
+
+  // A refusal before save changes nothing. After admission, the consume-once
+  // record remains even if identity, expiry, target or the click receipt is lost.
+  stopBound(value) {
+    if (!this.#boundStop) return Promise.resolve({ state: "unsupported" });
+    const requestId = value?.requestId;
+    const scope = stopScope(value?.scope, requestId);
+    if (!scope) return Promise.resolve({ state: "denied" });
+    const expiresAtMs = value.expiresAtMs;
+    const fresh = () => {
+      if (!Number.isSafeInteger(expiresAtMs)) return false;
+      const remaining = expiresAtMs - this.#clock.now();
+      return remaining > 0 && remaining <= BOUND_STOP_TTL_MS;
+    };
+    if (!fresh()) return Promise.resolve({ state: "expired" });
+    return this.#run(requestId, async (record, save) => {
+      if (!fresh()) return { state: "expired" };
+      if (!record || record.stopBinding !== scopeDigest(scope)) return { state: "denied" };
+      const deadline = AbortSignal.timeout(expiresAtMs - this.#clock.now());
+      const expired = () => deadline.aborted || !fresh();
+      const lease = this.#state.revocation.signal;
+      const window = AbortSignal.any([deadline, lease]);
+      const initial = await this.#verifyBoundStop(scope, "admit", window);
+      if (expired()) return { state: "expired" };
+      if (!initial) return { state: "denied" };
+      if (record.boundStopAdmitted) return { state: "replayed" };
+      if (record.approvalCancelled || record.markerCount > 1 || !conversationUrl(record.chatUrl) ||
+          !["host_acknowledged", "message_observed", "progress_observed"].includes(record.delivery) ||
+          !(record.phase === "running" || (record.phase === "blocked" && record.reason === "approval"))) return { state: "stale" };
+
+      const target = { expectedUrl: record.chatUrl, marker: record.marker, cardId: record.approval?.id };
+      const inspect = async (page, permit) => {
+        this.#assertActive(page);
+        const result = await withinStopPermit(permit, () => page.evaluate(chatDom, { ...target, action: "boundStopProbe" }));
+        this.#assertActive(page);
+        return result.state;
+      };
+      let page, before;
+      try {
+        // No fallback: this must be the existing page of the trusted active job.
+        const preview = AbortSignal.any([window, initial]);
+        page = await withinStopPermit(preview, () => this.#boundStop.activePage(scope));
+        if (!page) return { state: "stale" };
+        before = await inspect(page, preview);
+      } catch { return { state: expired() ? "expired" : initial.aborted || lease.aborted ? "denied" : "stale" }; }
+      if (before !== "running" && before !== "approval") return { state: "stale" };
+      // Keep native approval cancellation nonblocking and job/card-specific. The
+      // frontend supplies this synchronous hook outside its approval queue.
+      if (before === "approval" ? !this.#boundStop.cancelPendingApproval :
+          typeof page.evaluateBoundStop !== "function") return { state: "unsupported" };
+      const admitted = await this.#verifyBoundStop(scope, "admit", window);
+      if (expired()) return { state: "expired" };
+      if (!admitted) return { state: "denied" };
+      const admission = AbortSignal.any([initial, admitted, window]);
+      const canPublish = () => expired() ? "expired" : admission.aborted ? "denied" : null;
+      const refuse = canPublish();
+      if (refuse) return { state: refuse };
+
+      record.boundStopAdmitted = true;
+      record.approvalCancelled = true;
+      // A staged file is private and removed on refusal. Re-read the target
+      // after the staging I/O and commit only with the same live authority.
+      const published = await save(record, {
+        async check() {
+          if (canPublish()) return false;
+          try { return await inspect(page, admission) === before; } catch { return false; }
+        },
+        current: () => !canPublish(),
+      });
+      if (!published) return { state: canPublish() ?? "stale" };
+
+      try {
+        if (admission.aborted || expired()) return { state: "unconfirmed" };
+        const effect = await this.#verifyBoundStop(scope, "effect", admission);
+        if (!effect || admission.aborted || expired()) return { state: "unconfirmed" };
+        // The frontend enforces this permit at execution time, not merely
+        // while queuing a frame. DOM identity and the click share one evaluation.
+        const signal = AbortSignal.any([admission, effect]);
+        if (before === "approval" && await inspect(page, signal) !== "approval") return { state: "unconfirmed" };
+        if (signal.aborted || expired()) return { state: "unconfirmed" };
+        this.#assertActive(page);
+        if (signal.aborted) return { state: "unconfirmed" };
+        if (before === "approval") {
+          const aborted = this.#boundStop.cancelPendingApproval(scope, target.cardId, signal);
+          return { state: aborted === true ? "approval_cancelled" : "unconfirmed" };
+        }
+        const result = await withinStopPermit(signal, () =>
+          page.evaluateBoundStop(chatDom, { ...target, action: "boundStopClick" }, signal));
+        if (result.clicked !== true) return { state: "unconfirmed" };
+      } catch { return { state: "unconfirmed" }; }
+      record.phase = "stopped";
+      record.recovery = "none";
+      await save(record);
+      return { state: "stopped" };
+    }, true);
+  }
+
   stop(requestId) {
     return this.#run(requestId, async (record, save) => {
       if (!record) return null;
+      if (record.stopBinding !== undefined) throw new Error("CHAT_BOUND_STOP_REQUIRED");
       await this.#cancelApproval(record, save);
       await this.#settleUncertain(record, save);
       if (record.delivery === "not_sent") {
