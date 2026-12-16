@@ -1,5 +1,5 @@
 // Runs in the renderer. Keep it self-contained for PagePort serialization.
-export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, cardId, choice, files = [], temporaryRail }) {
+export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, cardId, choice, files = [], temporaryRail, expiresAtMs }) {
   if (location.origin !== "https://chatgpt.com") return { phase: "blocked" };
   if (expectedUrl && location.href !== expectedUrl) return { phase: "unknown" };
   const scopedStop = action === "boundStopProbe" || action === "boundStopClick";
@@ -221,7 +221,9 @@ export function chatDom({ action, marker, draft, expectedUrl, bootstrap, chip, c
       region?.contains(stops[0]) && shown(stops[0]) &&
       !stops[0].closest(`${user},${answerBody},[contenteditable="true"]`);
     if (action === "boundStopClick") {
-      if (!running) return { clicked: false };
+      // Timers and the transport can lag. Check the absolute deadline in
+      // this renderer task, immediately before doing anything irreversible.
+      if (!running || !Number.isSafeInteger(expiresAtMs) || Date.now() >= expiresAtMs) return { clicked: false };
       stops[0].click();
       return { clicked: true };
     }

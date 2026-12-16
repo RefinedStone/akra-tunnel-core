@@ -11,10 +11,11 @@ export interface PagePort {
   evaluate<A, R>(fn: (args: A) => R, args: A): Promise<Awaited<R>>;
   /**
    * Opt-in dispatch for the bound Stop DOM action. Enforce the revocable
-   * permit, same page/registration, and takeover at execution, even if queued.
+   * permit's signal and absolute deadline, same page/registration, and takeover
+   * at execution, even if queued or a timer has not fired.
    * No fallback to evaluate when unsupported or revoked.
    */
-  evaluateBoundStop?<A, R>(fn: (args: A) => R, args: A, signal: AbortSignal): Promise<Awaited<R>>;
+  evaluateBoundStop?<A, R>(fn: (args: A) => R, args: A, permit: ChatBoundStopPermit): Promise<Awaited<R>>;
   insertText(text: string): void | Promise<void>;
   focus(): void | Promise<void>;
   load(url: string): Promise<void>;
@@ -60,20 +61,32 @@ export interface ChatBoundStopScope {
   readonly turnId: string;
 }
 
+export interface ChatBoundStopPermit {
+  readonly signal: AbortSignal;
+  /** The trusted frontend and the isolated renderer check this absolute deadline at the effect. */
+  readonly expiresAtMs: number;
+}
+
 export interface ChatBoundStopAuthority {
   /**
    * Check the registered host/lease and current browser account. Return a
    * permit revoked on identity drift or takeover, or null if unconfirmed.
    * Must not enter this service's lease queue.
    */
-  verify(scope: ChatBoundStopScope, stage: "bind" | "admit" | "effect"): Promise<AbortSignal | null> | AbortSignal | null;
+  verify(scope: ChatBoundStopScope, stage: "bind" | "submit_effect" | "admit" | "effect"): Promise<AbortSignal | null> | AbortSignal | null;
   /** Return only the existing page for this active job, without allocating, navigating or recovering it. */
   activePage(scope: ChatBoundStopScope): PagePort | null | Promise<PagePort | null>;
   /**
-   * Cancel only this job/card's pending native prompt (or confirm none is pending).
-   * Synchronous, honors the permit at the action, never clicks a card or waits on the service.
+   * Required to opt in at submit. Return a page whose navigation, input,
+   * CDP and renderer effects enforce the bound account and revocable
+   * signal at dispatch. Never return the unguarded page as a fallback.
    */
-  cancelPendingApproval?(scope: ChatBoundStopScope, cardId: string, signal: AbortSignal): boolean;
+  submissionPage?(scope: ChatBoundStopScope, signal: AbortSignal): PagePort | null | Promise<PagePort | null>;
+  /**
+   * Cancel only this job/card's pending native prompt (or confirm none is pending).
+   * Synchronous, checks signal and absolute deadline at the action, never clicks a card or waits on the service.
+   */
+  cancelPendingApproval?(scope: ChatBoundStopScope, cardId: string, permit: ChatBoundStopPermit): boolean;
 }
 
 export interface ChatBoundStopRequest {
@@ -133,7 +146,7 @@ export interface ChatConnector {
 export type ChatPhase = "running" | "complete" | "stopped" | "failed" | "disconnected" | "blocked" | "limited" | "unknown" | "load_failed";
 /** Why a job is `blocked`, `limited` or `failed`, when the page showed a known cause. */
 export type ChatReason =
-  | "login" | "cloudflare" | "session_expired" | "approval" | "work_mode"
+  | "login" | "cloudflare" | "session_expired" | "approval" | "work_mode" | "bound_submit_unverified"
   | "chat_work_handoff" | "chat_work_handoff_stalled"
   | "rate_limited" | "cooldown"
   | "message_too_long" | "response_error" | "warning" | "duplicate_marker"

@@ -17,14 +17,15 @@ const composer = '<form><div id="prompt-textarea" contenteditable="true"></div><
 const finish = '<div data-message-author-role="assistant"><p class="markdown">A finished fixture answer</p><button data-testid="copy-turn-action-button">Copy</button></div>';
 const approval = app => '<div><div role="alert"><p>Allow ChatGPT to use ' + app + '?</p></div><button>Deny</button><button>Allow once</button></div>';
 
-function page(index) {
+function page(index, now) {
   const url = conversation(index);
   const dom = new JSDOM("<main></main>" + composer, { url, runScripts: "outside-only" });
   dom.window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 20, height: 20, left: 0, top: 0 });
   const doc = dom.window.document;
+  dom.window.Date.now = now;
   const prompts = [];
   let stops = 0, guardedEvaluations = 0;
-  let beforeProbe, beforeEffect;
+  let beforeProbe, beforeEffect, beforeRenderer, afterFocus, afterDraft;
   let loseClickReceipt = false;
   const stopButton = () => doc.querySelector('[data-testid="stop-button"]');
   const active = () => {
@@ -51,17 +52,26 @@ function page(index) {
     url: () => dom.window.location.href,
     load: () => assert.fail("bound-stop fixture must not navigate"),
     focus() {},
-    insertText(text) { doc.querySelector("#prompt-textarea").append(text); },
+    insertText(text) {
+      doc.querySelector("#prompt-textarea").append(text);
+      afterDraft?.();
+    },
     async evaluate(fn, args) {
       if (args.action === "boundStopProbe") await beforeProbe?.();
       assert.notEqual(args.action, "boundStopClick", "unguarded effect");
-      return evaluate(fn, args);
+      const result = evaluate(fn, args);
+      if (args.action === "focus") afterFocus?.();
+      return result;
     },
-    async evaluateBoundStop(fn, args, signal) {
+    async evaluateBoundStop(fn, args, permit) {
       guardedEvaluations++;
-      await beforeEffect?.(signal);
-      if (signal.aborted) return { clicked: false };
+      await beforeEffect?.(permit);
+      if (permit.signal.aborted || now() >= permit.expiresAtMs) return { clicked: false };
       assert.equal(args.action, "boundStopClick");
+      assert.equal(args.expiresAtMs, permit.expiresAtMs);
+      const hook = beforeRenderer;
+      beforeRenderer = undefined;
+      hook?.(permit);
       const result = evaluate(fn, args);
       if (loseClickReceipt) throw new Error("fixture dropped the click response");
       return result;
@@ -73,6 +83,14 @@ function page(index) {
     get guardedEvaluations() { return guardedEvaluations; },
     beforeProbe(hook) { beforeProbe = hook; },
     beforeEffect(hook) { beforeEffect = hook; },
+    beforeRenderer(hook) { beforeRenderer = hook; },
+    afterFocus(hook) { afterFocus = hook; },
+    afterDraft(hook) { afterDraft = hook; },
+    duplicateMarker() {
+      const copy = doc.querySelector('[data-message-author-role="user"]').cloneNode(true);
+      doc.querySelector("main").append(copy);
+      return () => copy.remove();
+    },
     loseClickReceipt() { loseClickReceipt = true; },
     approval(app) { stopButton()?.remove(); doc.querySelector("main").insertAdjacentHTML("beforeend", approval(app)); },
     finish() { stopButton()?.remove(); doc.querySelector("main").insertAdjacentHTML("beforeend", finish); },
@@ -84,12 +102,12 @@ function page(index) {
 
 async function fixture(t) {
   const home = await mkdtemp(path.join(os.tmpdir(), "akra-bound-stop-"));
-  const pages = new Map([["one", page(1)], ["two", page(2)], ["legacy", page(3)]]);
+  const clock = { at: Date.now(), now: () => clock.at, async sleep(ms) { clock.at += ms; } };
+  const pages = new Map([["one", page(1, clock.now)], ["two", page(2, clock.now)], ["legacy", page(3, clock.now)]]);
   let lease = await acquireHostLease(home);
   let account = ACCOUNT, host = "fixture-host";
   let controller = new AbortController(), approvals = [], afterCheck;
   const checks = [], pending = new Map();
-  const clock = { at: Date.now(), now: () => clock.at, async sleep(ms) { clock.at += ms; } };
   const authority = {
     async verify(binding, stage) {
       checks.push([binding.turnId, stage]);
@@ -97,8 +115,23 @@ async function fixture(t) {
       return account === binding.accountFingerprint && host === binding.webHostId ? controller.signal : null;
     },
     activePage: binding => pages.get(binding.turnId)?.port ?? null,
-    cancelPendingApproval(binding, cardId, signal) {
-      assert.equal(signal.aborted, false);
+    submissionPage(binding, signal) {
+      const p = pages.get(binding.turnId)?.port;
+      if (!p) return null;
+      const current = () => {
+        if (signal.aborted || account !== binding.accountFingerprint || host !== binding.webHostId) throw new Error("fixture submission permit revoked");
+      };
+      return {
+        url: p.url,
+        assertActive: current,
+        load(...args) { current(); return p.load(...args); },
+        focus(...args) { current(); return p.focus(...args); },
+        insertText(...args) { current(); return p.insertText(...args); },
+        evaluate(...args) { current(); return p.evaluate(...args); },
+      };
+    },
+    cancelPendingApproval(binding, cardId, permit) {
+      if (permit.signal.aborted || clock.now() >= permit.expiresAtMs) return false;
       const entry = pending.get(binding.turnId);
       assert.equal(entry?.cardId, cardId, "do not abort a replacement prompt");
       approvals.push([binding.turnId, cardId]);
@@ -106,9 +139,9 @@ async function fixture(t) {
       return true;
     },
   };
-  const service = (withAuthority = true, overrides = {}) => new ChatSessionService({
+  const service = (withAuthority = true, overrides = {}, wrap = value => value) => new ChatSessionService({
     home, lease, clock, readinessMs: 0, settleMs: 0, pageFor: id => pages.get(id).port,
-    ...(withAuthority ? { boundStop: { ...authority, ...overrides } } : {}),
+    ...(withAuthority ? { boundStop: wrap({ ...authority, ...overrides }) } : {}),
   });
   const jobs = id => ({
     requestId: id, session: { mode: "continue", chatUrl: pages.get(id).url }, instruction: "fixture text", maxResumes: 0,
@@ -127,6 +160,11 @@ async function fixture(t) {
   checks.length = 0;
   return {
     core, checks, clock, pages, jobs, approvals, service,
+    addPage(id, index) {
+      const p = page(index, clock.now);
+      pages.set(id, p);
+      return p;
+    },
     holdApproval(id, cardId) {
       const abort = new AbortController();
       pending.set(id, { cardId, abort });
@@ -223,10 +261,6 @@ for (const [name, change] of [
   ["registration replacement after account checks", f => f.switchHost("replacement-host")],
   ["lease release with queued evaluation", f => { void f.release(); }],
   ["newer turn immediately before click", f => f.pages.get("one").newerTurn()],
-  ["duplicate marker immediately before click", f => {
-    const doc = f.pages.get("one").doc;
-    doc.querySelector("main").append(doc.querySelector('[data-message-author-role="user"]').cloneNode(true));
-  }],
 ]) {
   test(name + " permits no click or collateral state", async t => {
     const f = await fixture(t);
@@ -243,6 +277,84 @@ for (const [name, change] of [
   });
 }
 
+for (const [stage, count] of [["the initial probe", 1], ["the pre-publication probe", 2]]) {
+  test("a collision at " + stage + " is permanently quarantined without admission", async t => {
+    const f = await fixture(t);
+    const a = f.pages.get("one"), other = await f.journal("two"), request = f.request("one");
+    let seen = 0, redraw;
+    a.beforeProbe(() => { if (++seen === count) redraw = a.duplicateMarker(); });
+    assert.deepEqual(await f.core.stopBound(request), { state: "stale" });
+    const row = JSON.parse(await f.journal("one"));
+    assert.equal(row.markerCount, 2);
+    assert.equal(row.reason, "duplicate_marker");
+    assert.equal(row.boundStopAdmitted, undefined);
+    assert.equal(row.approvalCancelled, undefined);
+    assert.equal(a.stops, 0);
+    assert.equal(await f.journal("two"), other);
+    redraw();
+    a.beforeProbe(() => assert.fail("the reopened host consulted a redrawn page"));
+    const reopened = await f.restart();
+    assert.deepEqual(await reopened.stopBound(f.request("one")), { state: "stale" });
+    assert.equal((await reopened.observe("one")).reason, "duplicate_marker");
+    assert.equal(await reopened.readResult("one"), null);
+    assert.equal(a.stops, 0);
+    assert.deepEqual(f.approvals, []);
+  });
+}
+
+test("a collision in the final renderer quarantines after admission without claiming cancellation", async t => {
+  const f = await fixture(t);
+  const a = f.pages.get("one"), other = await f.journal("two");
+  let redraw;
+  a.beforeRenderer(() => { redraw = a.duplicateMarker(); });
+  assert.deepEqual(await f.core.stopBound(f.request("one")), { state: "unconfirmed" });
+  const row = JSON.parse(await f.journal("one"));
+  assert.equal(row.boundStopAdmitted, true);
+  assert.equal(row.approvalCancelled, undefined);
+  assert.equal(row.markerCount, 2);
+  assert.equal(row.reason, "duplicate_marker");
+  assert.equal(await f.journal("two"), other);
+  assert.deepEqual(f.approvals, []);
+  redraw();
+  const reopened = await f.restart();
+  assert.deepEqual(await reopened.stopBound(f.request("one")), { state: "stale" });
+  assert.equal(await reopened.readResult("one"), null);
+  assert.equal(a.stops, 0);
+});
+
+test("arbitrary returned text or invalid collision metadata cannot alter the integrity journal", async t => {
+  const f = await fixture(t);
+  const a = f.pages.get("one"), saved = await f.journal("one");
+  const original = a.port.evaluate;
+  a.port.evaluate = async (fn, args) => args.action === "boundStopProbe" ?
+    { state: "ambiguous", reason: "duplicate_marker", markerCount: "999999999999999999" } : original(fn, args);
+  assert.deepEqual(await f.core.stopBound(f.request("one")), { state: "stale" });
+  assert.equal(await f.journal("one"), saved);
+  assert.equal(a.stops, 0);
+});
+
+test("an opt-in submission without a provider-guarded page fails closed", async t => {
+  const f = await fixture(t);
+  const a = f.addPage("fresh", 4);
+  const unsupported = f.service(true, { submissionPage: undefined });
+  assert.throws(() => unsupported.submit(f.jobs("fresh")), /CHAT_BOUND_STOP_SCOPE_INVALID/);
+  await assert.rejects(f.journal("fresh"), { code: "ENOENT" });
+  assert.deepEqual(a.prompts, []);
+});
+
+for (const [name, hook] of [["during readiness", "afterFocus"], ["after authorized typing but before send", "afterDraft"]]) {
+  test("bound submit refuses account drift " + name, async t => {
+    const f = await fixture(t);
+    const a = f.addPage("fresh", 4), other = await f.journal("two");
+    a[hook](() => f.switchAccount(fingerprint("other-account")));
+    const result = await f.core.submit(f.jobs("fresh"));
+    assert.equal(result.delivery, "not_sent");
+    assert.deepEqual(a.prompts, []);
+    if (hook === "afterFocus") assert.equal(a.doc.querySelector("#prompt-textarea").textContent, "");
+    assert.equal(await f.journal("two"), other);
+  });
+}
+
 test("a hung frontend check expires and releases the lease queue without mutation", async t => {
   const f = await fixture(t);
   const first = await f.journal("one"), other = await f.journal("two");
@@ -256,8 +368,8 @@ test("a hung frontend check expires and releases the lease queue without mutatio
   // A ref'ed timer keeps the fake process alive while the built-in permit expires.
   const keepAlive = setTimeout(() => {}, 8_000);
   t.after(() => clearTimeout(keepAlive));
-  const waiting = f.core.stopBound(f.request("one", { expiresAtMs: f.clock.now() + 500 }));
-  await entered;
+  const waiting = f.core.stopBound(f.request("one", { expiresAtMs: f.clock.now() + 750 }));
+  assert.equal(await Promise.race([entered.then(() => "entered"), waiting.then(result => result.state)]), "entered");
   const unaffected = f.core.stopBound(f.request("two"));
   assert.deepEqual(await waiting, { state: "expired" });
   assert.equal(await f.journal("one"), first);
@@ -265,6 +377,34 @@ test("a hung frontend check expires and releases the lease queue without mutatio
   assert.deepEqual(await unaffected, { state: "stopped" });
   assert.notEqual(await f.journal("two"), other);
   assert.equal(f.pages.get("two").stops, 1);
+});
+
+test("the serialized click independently refuses the exact deadline even while the Node timer is live", async t => {
+  const f = await fixture(t);
+  const one = f.pages.get("one"), two = await f.journal("two");
+  one.beforeRenderer(permit => {
+    assert.equal(permit.signal.aborted, false);
+    f.clock.at = permit.expiresAtMs; // Jump the renderer wall clock, not the Node timer.
+    assert.equal(permit.signal.aborted, false);
+  });
+  assert.deepEqual(await f.core.stopBound(f.request("one")), { state: "unconfirmed" });
+  assert.equal(one.guardedEvaluations, 1);
+  assert.equal(one.stops, 0);
+  assert.equal(await f.journal("two"), two);
+  assert.deepEqual(await f.core.stopBound(f.request("one")), { state: "replayed" });
+});
+
+test("the trusted dispatch guard also refuses expiry before queueing a renderer task", async t => {
+  const f = await fixture(t);
+  const one = f.pages.get("one");
+  one.beforeEffect(permit => {
+    assert.equal(permit.signal.aborted, false);
+    f.clock.at = permit.expiresAtMs + 1;
+  });
+  one.beforeRenderer(() => assert.fail("an expired request was queued"));
+  assert.deepEqual(await f.core.stopBound(f.request("one")), { state: "unconfirmed" });
+  assert.equal(one.guardedEvaluations, 1);
+  assert.equal(one.stops, 0);
 });
 
 test("lost click receipt cannot click twice and is not reported as stopped", async t => {
@@ -297,6 +437,29 @@ test("bound Stop verifies and aborts only the exact pending approval, never Allo
   assert.equal(await f.journal("two"), two);
   assert.equal(f.pages.get("one").guardedEvaluations, 0, "do not click Stop or approval controls for blocked cards");
   assert.equal(f.pages.get("two").guardedEvaluations, 0);
+});
+
+test("class-backed authority methods retain their receiver and original hooks", async t => {
+  const f = await fixture(t);
+  const p = f.pages.get("one");
+  p.approval("Fixture A");
+  const { approval: card } = await f.core.observe("one");
+  const signal = f.holdApproval("one", card.id);
+  class Authority {
+    #inner;
+    constructor(inner) { this.#inner = inner; }
+    verify(...args) { return this.#inner.verify(...args); }
+    activePage(...args) { return this.#inner.activePage(...args); }
+    cancelPendingApproval(...args) { return this.#inner.cancelPendingApproval(...args); }
+  }
+  let frontend;
+  const service = f.service(true, {}, inner => (frontend = new Authority(inner)));
+  frontend.verify = () => assert.fail("constructor must snapshot authority methods");
+  frontend.activePage = frontend.verify;
+  frontend.cancelPendingApproval = frontend.verify;
+  assert.deepEqual(await service.stopBound(f.request("one")), { state: "approval_cancelled" });
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(f.approvals, [["one", card.id]]);
 });
 
 test("the frontend cannot create a missing page or fall back to an unguarded approval abort", async t => {

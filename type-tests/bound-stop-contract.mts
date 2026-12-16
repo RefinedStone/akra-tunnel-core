@@ -7,7 +7,8 @@ declare const permit: AbortSignal;
 const authority = {
   verify: (_binding, _stage) => permit,
   activePage: (_binding) => page,
-  cancelPendingApproval: (_binding, _cardId, signal) => !signal.aborted,
+  submissionPage: (_binding, signal) => signal.aborted ? null : page,
+  cancelPendingApproval: (_binding, _cardId, permit) => !permit.signal.aborted && Date.now() < permit.expiresAtMs,
 } satisfies ChatBoundStopAuthority;
 void authority;
 
