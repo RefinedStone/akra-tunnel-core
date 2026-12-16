@@ -959,7 +959,9 @@ export class ChatSessionService {
         catch { record.phase = "load_failed"; record.evidence = "none"; await save(record); }
         if (page) live = await this.#observe(page, record, save, true);
       }
-      return withApproval(publicObservation(record), live);
+      // An admitted stop fences approvals even before the provider confirms
+      // its effect. Do not offer a card resolveApproval cannot apply.
+      return withApproval(publicObservation(record), record.boundStopAdmitted ? undefined : live);
     });
   }
 
@@ -1101,8 +1103,8 @@ export class ChatSessionService {
       const initial = await this.#verifyBoundStop(scope, "admit", window);
       if (expired()) return { state: "expired" };
       if (!initial) return { state: "denied" };
-      if (record.markerCount > 1) return { state: "stale" };
       if (record.boundStopAdmitted) return { state: "replayed" };
+      if (record.markerCount > 1) return { state: "stale" };
       if (record.approvalCancelled || !conversationUrl(record.chatUrl) ||
           !["host_acknowledged", "message_observed", "progress_observed"].includes(record.delivery) ||
           !(record.phase === "running" || (record.phase === "blocked" && record.reason === "approval"))) return { state: "stale" };

@@ -292,9 +292,11 @@ for (const [stage, count] of [["the initial probe", 1], ["the pre-publication pr
     assert.equal(a.stops, 0);
     assert.equal(await f.journal("two"), other);
     redraw();
-    a.beforeProbe(() => assert.fail("the reopened host consulted a redrawn page"));
+    let afterRestartProbes = 0;
+    a.beforeProbe(() => { afterRestartProbes++; });
     const reopened = await f.restart();
     assert.deepEqual(await reopened.stopBound(f.request("one")), { state: "stale" });
+    assert.equal(afterRestartProbes, 0, "the reopened host must not consult the redrawn page");
     assert.equal((await reopened.observe("one")).reason, "duplicate_marker");
     assert.equal(await reopened.readResult("one"), null);
     assert.equal(a.stops, 0);
@@ -317,7 +319,8 @@ test("a collision in the final renderer quarantines after admission without clai
   assert.deepEqual(f.approvals, []);
   redraw();
   const reopened = await f.restart();
-  assert.deepEqual(await reopened.stopBound(f.request("one")), { state: "stale" });
+  assert.deepEqual(await reopened.stopBound(f.request("one")), { state: "replayed" });
+  assert.equal((await reopened.observe("one")).reason, "duplicate_marker");
   assert.equal(await reopened.readResult("one"), null);
   assert.equal(a.stops, 0);
 });
@@ -382,12 +385,14 @@ test("a hung frontend check expires and releases the lease queue without mutatio
 test("the serialized click independently refuses the exact deadline even while the Node timer is live", async t => {
   const f = await fixture(t);
   const one = f.pages.get("one"), two = await f.journal("two");
+  const rendererSignals = [];
   one.beforeRenderer(permit => {
-    assert.equal(permit.signal.aborted, false);
+    rendererSignals.push(permit.signal.aborted);
     f.clock.at = permit.expiresAtMs; // Jump the renderer wall clock, not the Node timer.
-    assert.equal(permit.signal.aborted, false);
+    rendererSignals.push(permit.signal.aborted);
   });
   assert.deepEqual(await f.core.stopBound(f.request("one")), { state: "unconfirmed" });
+  assert.deepEqual(rendererSignals, [false, false], "the renderer ran while the Node timer was live");
   assert.equal(one.guardedEvaluations, 1);
   assert.equal(one.stops, 0);
   assert.equal(await f.journal("two"), two);
@@ -397,12 +402,15 @@ test("the serialized click independently refuses the exact deadline even while t
 test("the trusted dispatch guard also refuses expiry before queueing a renderer task", async t => {
   const f = await fixture(t);
   const one = f.pages.get("one");
+  let queued = 0, dispatchSignal;
   one.beforeEffect(permit => {
-    assert.equal(permit.signal.aborted, false);
+    dispatchSignal = permit.signal.aborted;
     f.clock.at = permit.expiresAtMs + 1;
   });
-  one.beforeRenderer(() => assert.fail("an expired request was queued"));
+  one.beforeRenderer(() => { queued++; });
   assert.deepEqual(await f.core.stopBound(f.request("one")), { state: "unconfirmed" });
+  assert.equal(dispatchSignal, false);
+  assert.equal(queued, 0, "an expired request must not be queued");
   assert.equal(one.guardedEvaluations, 1);
   assert.equal(one.stops, 0);
 });
@@ -450,13 +458,18 @@ test("class-backed authority methods retain their receiver and original hooks", 
     constructor(inner) { this.#inner = inner; }
     verify(...args) { return this.#inner.verify(...args); }
     activePage(...args) { return this.#inner.activePage(...args); }
+    submissionPage(...args) { return this.#inner.submissionPage(...args); }
     cancelPendingApproval(...args) { return this.#inner.cancelPendingApproval(...args); }
   }
   let frontend;
   const service = f.service(true, {}, inner => (frontend = new Authority(inner)));
   frontend.verify = () => assert.fail("constructor must snapshot authority methods");
   frontend.activePage = frontend.verify;
+  frontend.submissionPage = frontend.verify;
   frontend.cancelPendingApproval = frontend.verify;
+  const fresh = f.addPage("fresh", 4);
+  assert.equal((await service.submit(f.jobs("fresh"))).delivery, "host_acknowledged");
+  assert.equal(fresh.prompts.length, 1);
   assert.deepEqual(await service.stopBound(f.request("one")), { state: "approval_cancelled" });
   assert.equal(signal.aborted, true);
   assert.deepEqual(f.approvals, [["one", card.id]]);
@@ -491,7 +504,15 @@ test("replacement of the approval during effect authorization never aborts eithe
   assert.deepEqual(await f.core.stopBound(f.request("one")), { state: "unconfirmed" });
   assert.equal(pending.aborted, false);
   assert.deepEqual(f.approvals, []);
+  const unchanged = await f.core.observe("one");
+  assert.equal(unchanged.phase, "blocked");
+  assert.equal(unchanged.approval, undefined, "admitted Stop must not display a card it can never resolve");
+  assert.equal(unchanged.approvalCancelled, undefined, "display suppression is not a cancellation receipt");
+  assert.deepEqual(await f.core.resolveApproval("one", { cardId: card.id, decision: "allow_once" }), {
+    clicked: false, reason: "approval_changed", observation: unchanged,
+  });
   assert.equal(await f.journal("two"), other);
+  assert.equal(p.guardedEvaluations, 0);
 });
 
 test("a reworded approval before admission is read-only and never aborts the replacement", async t => {
