@@ -1190,12 +1190,30 @@ export class ChatSessionService {
         if (collision) return persistCollision(reservation, "unconfirmed");
         if (result?.clicked !== true || Object.keys(result).length !== 1) return { state: "unconfirmed" };
       } catch { return { state: "unconfirmed" }; }
+      // The click is only a request. Without a seen end the job stays running, so `observe` can still find it.
+      reservation.approvalCancelled = true;
+      await save(reservation);
+      if (!await this.#turnEnded(page, reservation, admission, expired)) return { state: "unconfirmed" };
       reservation.phase = "stopped";
       reservation.recovery = "none";
-      reservation.approvalCancelled = true;
       await save(reservation);
       return { state: "stopped" };
     }, true);
+  }
+
+  // Reads only. The end must hold for `settleMs`, because a redraw can hide the Stop control for a moment.
+  async #turnEnded(page, record, permit, expired) {
+    let since;
+    while (!permit.aborted && !expired()) {
+      const seen = await withinStopPermit(permit, () => this.#sample(page, record, false)).catch(() => null);
+      if (seen?.markerCount > 1) return false;
+      const now = this.#clock.now();
+      if (!seen?.markerObserved || !["complete", "stopped", "failed", "unknown"].includes(seen.phase)) since = undefined;
+      else if (since === undefined) since = now;
+      else if (now - since >= this.#settleMs) return !permit.aborted && !expired();
+      await this.#clock.sleep(200);
+    }
+    return false;
   }
 
   stop(requestId) {
