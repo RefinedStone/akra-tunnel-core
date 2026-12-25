@@ -1193,7 +1193,10 @@ export class ChatSessionService {
       // The click is only a request. Without a seen end the job stays running, so `observe` can still find it.
       reservation.approvalCancelled = true;
       await save(reservation);
-      if (!await this.#turnEnded(page, reservation, admission, expired)) return { state: "unconfirmed" };
+      const ended = await this.#turnEnded(page, reservation, admission, expired);
+      collision = reservation.markerCount > 1 ? reservation.markerCount : 0;
+      if (collision) return persistCollision(reservation, "unconfirmed");
+      if (!ended) return { state: "unconfirmed" };
       reservation.phase = "stopped";
       reservation.recovery = "none";
       await save(reservation);

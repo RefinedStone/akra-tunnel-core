@@ -26,7 +26,7 @@ function page(index, now) {
   const prompts = [];
   let stops = 0, guardedEvaluations = 0;
   let beforeProbe, beforeEffect, beforeRenderer, afterFocus, afterDraft;
-  let loseClickReceipt = false, ignoreClick = false;
+  let loseClickReceipt = false, ignoreClick = false, beforeLook, looks = 0;
   const stopButton = () => doc.querySelector('[data-testid="stop-button"]');
   const active = () => {
     if (stopButton()) return;
@@ -58,6 +58,7 @@ function page(index, now) {
     },
     async evaluate(fn, args) {
       if (args.action === "boundStopProbe") await beforeProbe?.();
+      if (args.action === "observe") beforeLook?.(++looks);
       assert.notEqual(args.action, "boundStopClick", "unguarded effect");
       const result = evaluate(fn, args);
       if (args.action === "focus") afterFocus?.();
@@ -93,6 +94,8 @@ function page(index, now) {
     },
     loseClickReceipt() { loseClickReceipt = true; },
     ignoreClick() { ignoreClick = true; },
+    beforeLook(hook) { beforeLook = hook; looks = 0; },
+    showStop(show) { show ? active() : stopButton()?.remove(); },
     approval(app) { stopButton()?.remove(); doc.querySelector("main").insertAdjacentHTML("beforeend", approval(app)); },
     finish() { stopButton()?.remove(); doc.querySelector("main").insertAdjacentHTML("beforeend", finish); },
     newerTurn() {
@@ -140,8 +143,8 @@ async function fixture(t) {
       return true;
     },
   };
-  const service = (withAuthority = true, overrides = {}, wrap = value => value) => new ChatSessionService({
-    home, lease, clock, readinessMs: 0, settleMs: 0, pageFor: id => pages.get(id).port,
+  const service = (withAuthority = true, overrides = {}, wrap = value => value, settleMs = 0) => new ChatSessionService({
+    home, lease, clock, readinessMs: 0, settleMs, pageFor: id => pages.get(id).port,
     ...(withAuthority ? { boundStop: wrap({ ...authority, ...overrides }) } : {}),
   });
   const jobs = id => ({
@@ -440,19 +443,43 @@ test("an accepted click is not a stop until the page shows the end", async t => 
   assert.equal(a.stops, 1);
 });
 
-test("a Stop control that a redraw hides for a moment is not an end", async t => {
+test("a collision seen while waiting for the end stays quarantined after a redraw and a restart", async t => {
   const f = await fixture(t);
-  const a = f.pages.get("one"), core = f.service(true);
+  const a = f.pages.get("one"), other = await f.journal("two");
   a.ignoreClick();
-  const evaluate = a.port.evaluate;
-  let looks = 0;
-  a.port.evaluate = async (fn, args) => {
-    const result = await evaluate(fn, args);
-    return args.action === "observe" && ++looks % 2 ? { ...result, phase: "unknown" } : result;
-  };
-  assert.deepEqual(await core.stopBound(f.request("one")), { state: "unconfirmed" });
-  assert(looks > 2);
+  let redraw;
+  a.beforeLook(look => { if (look === 2) redraw = a.duplicateMarker(); });
+  assert.deepEqual(await f.core.stopBound(f.request("one")), { state: "unconfirmed" });
+  const row = JSON.parse(await f.journal("one"));
+  assert.deepEqual([row.markerCount, row.reason, row.boundStopAdmitted], [2, "duplicate_marker", true]);
+  redraw();
+  a.finish();
+  for (const core of [f.core, await f.restart()]) {
+    assert.equal((await core.observe("one")).reason, "duplicate_marker");
+    assert.equal(await core.readResult("one"), null);
+  }
+  assert.equal(a.stops, 1);
+  assert.equal(await f.journal("two"), other);
 });
+
+// Looks are 200 ms apart and the request lives for 5 seconds. The real page function reads each state.
+for (const [name, hidden, state] of [
+  ["for the whole settle time is an end", look => look >= 3, "stopped"],
+  ["again and again for less than the settle time is not", look => look % 10 !== 0, "unconfirmed"],
+  ["too late to settle before the deadline is not", look => look >= 17, "unconfirmed"],
+]) {
+  test("a Stop control that is gone " + name, async t => {
+    const f = await fixture(t);
+    const a = f.pages.get("one"), core = f.service(true, {}, undefined, 2_000);
+    a.ignoreClick();
+    a.beforeLook(look => a.showStop(!hidden(look)));
+    const startedAt = f.clock.now();
+    assert.deepEqual(await core.stopBound(f.request("one")), { state });
+    assert.equal(f.clock.now() - startedAt, state === "stopped" ? 2_400 : 5_000);
+    assert.equal(JSON.parse(await f.journal("one")).phase, state === "stopped" ? "stopped" : "running");
+    assert.equal(a.stops, 1);
+  });
+}
 
 test("bound Stop verifies and aborts only the exact pending approval, never Allow or Deny", { timeout: 8_000 }, async t => {
   const f = await fixture(t);
