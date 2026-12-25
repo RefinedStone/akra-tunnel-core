@@ -26,14 +26,14 @@ function page(index, now) {
   const prompts = [];
   let stops = 0, guardedEvaluations = 0;
   let beforeProbe, beforeEffect, beforeRenderer, afterFocus, afterDraft;
-  let loseClickReceipt = false;
+  let loseClickReceipt = false, ignoreClick = false;
   const stopButton = () => doc.querySelector('[data-testid="stop-button"]');
   const active = () => {
     if (stopButton()) return;
     const stop = doc.createElement("button");
     stop.type = "button";
     stop.dataset.testid = "stop-button";
-    stop.addEventListener("click", () => { stops++; stop.remove(); });
+    stop.addEventListener("click", () => { stops++; if (!ignoreClick) stop.remove(); });
     doc.querySelector("form").append(stop);
   };
   doc.querySelector('[data-testid="send-button"]').addEventListener("click", () => {
@@ -92,6 +92,7 @@ function page(index, now) {
       return () => copy.remove();
     },
     loseClickReceipt() { loseClickReceipt = true; },
+    ignoreClick() { ignoreClick = true; },
     approval(app) { stopButton()?.remove(); doc.querySelector("main").insertAdjacentHTML("beforeend", approval(app)); },
     finish() { stopButton()?.remove(); doc.querySelector("main").insertAdjacentHTML("beforeend", finish); },
     newerTurn() {
@@ -422,6 +423,35 @@ test("lost click receipt cannot click twice and is not reported as stopped", asy
   assert.deepEqual(await f.core.stopBound(f.request("one")), { state: "replayed" });
   assert.equal(f.pages.get("one").stops, 1);
   assert.equal(f.pages.get("two").stops, 0);
+});
+
+test("an accepted click is not a stop until the page shows the end", async t => {
+  const f = await fixture(t);
+  const a = f.pages.get("one");
+  a.ignoreClick();
+  assert.deepEqual(await f.core.stopBound(f.request("one")), { state: "unconfirmed" });
+  assert.equal(a.stops, 1);
+  assert.equal((await f.core.observe("one")).phase, "running");
+  const reopened = await f.restart();
+  assert.deepEqual(await reopened.stopBound(f.request("one")), { state: "replayed" });
+  assert.equal((await reopened.observe("one")).phase, "running", "a restart must not turn the click into an end");
+  a.finish();
+  assert.equal((await reopened.observe("one")).phase, "complete");
+  assert.equal(a.stops, 1);
+});
+
+test("a Stop control that a redraw hides for a moment is not an end", async t => {
+  const f = await fixture(t);
+  const a = f.pages.get("one"), core = f.service(true);
+  a.ignoreClick();
+  const evaluate = a.port.evaluate;
+  let looks = 0;
+  a.port.evaluate = async (fn, args) => {
+    const result = await evaluate(fn, args);
+    return args.action === "observe" && ++looks % 2 ? { ...result, phase: "unknown" } : result;
+  };
+  assert.deepEqual(await core.stopBound(f.request("one")), { state: "unconfirmed" });
+  assert(looks > 2);
 });
 
 test("bound Stop verifies and aborts only the exact pending approval, never Allow or Deny", { timeout: 8_000 }, async t => {
